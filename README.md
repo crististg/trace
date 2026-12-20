@@ -1,2 +1,65 @@
 # trace
 AX(Agent Experience) testing tool in the cloud
+
+## Run this repository
+
+Use Node.js 22.18+ and PostgreSQL 14+ on macOS or Linux. For an isolated development database, put `initdb`, `pg_ctl`, and `psql` on your PATH. From a fresh checkout:
+
+```bash
+npm ci
+npm run db:local
+npm run db:migrate
+npm run dev
+```
+
+Open [http://localhost:3000](http://localhost:3000). `db:local` starts PostgreSQL on `127.0.0.1:55432`, with data under `.trace-db/`. On first run it creates the `trace` database, a non-superuser role and a private `.env.local` with random credentials. Use `npm run db:stop` to stop it and `npm run db:local` to restart it. Keep the database and `.env.local` out of version control.
+
+For an existing PostgreSQL database, skip `db:local`. Copy `.env.example` to `.env.local` and set `DATABASE_URL`, `BETTER_AUTH_URL` (the public origin) and `BETTER_AUTH_SECRET` (generate with `openssl rand -hex 32`). Run `npm run db:migrate` with the app dependencies installed. Keep the secret stable: it protects sessions and encrypts provider access and refresh tokens. Use HTTPS and separate credentials for production.
+
+### Google and GitHub
+
+Email registration and login work without provider credentials. Set these **server-only** values in `.env.local`, then restart `npm run dev`:
+
+- [Google OAuth web client](https://console.cloud.google.com/auth/clients): `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`. Authorized redirect URI: `http://localhost:3000/api/auth/callback/google`.
+- [GitHub App](https://github.com/settings/apps/new): `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET` (the OAuth client ID and secret, not the app ID or private key). Callback URL: `http://localhost:3000/api/auth/callback/github`. Grant read-only email addresses and repository metadata. For private repositories, install the app on the selected repositories and authorize it as the user. A classic OAuth app with the default profile/email scopes will not grant private repository access.
+
+Replace `http://localhost:3000` with `BETTER_AUTH_URL` for other environments. Use that exact origin in the browser. Add test users to the provider's consent configuration if required.
+
+Signing in with GitHub connects it automatically. After Google or email sign-in, use **Settings → Connections → Connect GitHub**. Linking requires explicit authorization, even for matching email addresses. A GitHub identity can belong to only one TRACE user. Disconnecting is available when another login method remains; it removes the local connection without deleting previously imported project metadata.
+
+### Run an agent readiness test
+
+Run `npm run db:migrate` on existing installs. Grant the GitHub App **Contents: Read-only** and approve the permission for the selected repository. Hold the ring on an imported project card or its project page for one second (or activate it with Enter or Space). Release early or move outside the ring to cancel. A completed hold opens **New test** and requests AI suggestions for the Codebase analysis tab. Review, edit, remove or add tasks, then choose **Create and run test**. TRACE saves the test and first report together. If the run fails, the dialog keeps the draft for retry. **Run readiness test** on the project or its **Analysis** page also works without a saved task or model key.
+
+Project **History** lists completed runs newest first, including standalone checks and each rerun. Expand a row to review its tasks, timestamp, repository snapshot and results. Older tests saved before automatic runs remain accessible. The sidebar and search link to the eight most recent runs across your projects.
+
+Each run checks the default branch for nine static signals:
+
+- **MCP tools:** a server or SDK reference, tool registration, and an input schema or typed parameters.
+- **Sitemap:** XML or a generator, URL entries, and a sitemap reference in robots rules.
+- **Agent instructions:** a nonempty `AGENTS.md`, a nonempty `llms.txt`, `llm.txt`, `agents.txt` or `bots.txt`, and examples or links in those files.
+
+Each category shows the percentage of its three signals detected. The readiness ring averages the three scores. Expand a category in **Analysis** to see matching paths. **Issues** lists areas with missing signals. These checks do not establish feature coverage or live behavior. **Check nine signals** on a saved test runs the same checks without sending tasks or code to a model.
+
+TRACE reads the Git tree and up to 16 candidate files (128 KiB each) by blob ID. It skips symlinks and common dependency, build and test directories. Unrecognized layouts or skipped files can result in missed signals. A truncated tree or failed read does not replace the previous result. PostgreSQL stores the branch, tree SHA, timestamp, counts and findings, not file bodies. No repository code runs.
+
+### Analyze saved actions with AI
+
+Configure a model key as described below. Select **Analyze actions with AI** in **New test** after entering **Codebase analysis** tasks, or use it on a saved test in **History**. TRACE runs the nine checks and searches the same snapshot for up to 12 additional files by task keywords and relevant paths. It sends the codebase tasks, language, selected paths and excerpts (up to 40 lines and 1,600 characters per file) to OpenRouter, or Groq if OpenRouter is unavailable or returns invalid results. Both may receive the data and charge for a request. Filtering sensitive paths and lines is best effort. Only use this option for tasks and code you are authorized to share.
+
+Expand **MCP tool coverage**, **Sitemap** or **Agent instructions** in the test or on **Analysis**. The [system prompt](src/server/readiness-actions.ts) assesses each task independently under all three headings. Each finding explains the verdict, cites available file and line ranges and suggests a next step where applicable. “Not applicable” means the category is outside the task’s scope (such as indexing a private cart); “Insufficient evidence” means the excerpts cannot answer the question.
+
+TRACE validates task order, categories and excerpt references. Citations identify the supplied excerpts, not proof that a conclusion is correct. AI findings do not change the nine-signal score. Neither mode runs Agent performance tasks. Failed analysis leaves the previous report in place.
+
+### Test suggestions
+
+In **New test**, up to three proposed codebase tasks appear as editable fields. Choose **Enter tasks manually** to skip waiting; manual entry also works if suggestions are unavailable. Optionally name the test and add up to ten tasks per tab. Agent performance covers product workflows; Codebase analysis covers checks such as MCP coverage and navigation. One submission groups all nonempty tasks from both tabs in order. Unless you select **Analyze actions with AI**, only the nine repository checks run and the custom task text is saved for later.
+
+To enable **Suggest with AI**, set one or both server-only keys in `.env.local` and restart Next.js. Give the GitHub App **Contents: Read-only** access to the selected repository and approve any updated installation permissions.
+
+- `OPENROUTER_API_KEY` is tried first. `OPENROUTER_MODEL` defaults to `openai/gpt-4.1-mini`.
+- `GROQ_API_KEY` enables Groq when OpenRouter is unconfigured, fails, times out or returns invalid suggestions. `GROQ_MODEL` defaults to `openai/gpt-oss-20b`. A valid empty list does not trigger a second request.
+
+Model overrides must support strict JSON schema responses. Requesting suggestions reads the default branch's file tree and a root `README.md` up to 64 KiB. Up to 120 selected file paths and 24 README headings are sent to the providers attempted, which may include both OpenRouter and Groq. These may contain private project information. Source file bodies, credentials and manual drafts are not included in the suggestion prompt. Each provider may charge for its attempt. Suggestions and AI action analyses share a limit of 20 requests per user per hour, counting once per click. Selecting a suggestion edits the draft without starting a run.
+
+`npm run test:auth` uses the migrated local database and simulated provider responses. It exercises sign-in, linking, imports, test creation, readiness runs, suggestions, isolation between users, and unlinking, and removes its temporary accounts. Live consent requires the provider registrations above.
