@@ -43,6 +43,42 @@ Each category shows the percentage of its three signals detected. The readiness 
 
 TRACE reads the Git tree and up to 16 candidate files (128 KiB each) by blob ID. It skips symlinks and common dependency, build and test directories. Unrecognized layouts or skipped files can result in missed signals. A truncated tree or failed read does not replace the previous result. PostgreSQL stores the branch, tree SHA, timestamp, counts and findings, not file bodies. No repository code runs.
 
+### TRACE SDK: run a repository suite
+
+The [SDK and CLI](packages/sdk/README.md) are a separately versioned npm workspace inside the private app. Static tests check files, literal text, the nine readiness signals and minimum category scores. They run offline without an account, database or API keys. [Live MCP checks](packages/sdk/README.md#live-mcp-checks) require an explicitly approved sandbox. Neither mode executes repository code, builds the app or drives a browser or desktop app.
+
+The npm package name is `agentexperience`; its CLI command is `trace`. Before publication, run `npm pack --workspace agentexperience` from this checkout after `npm ci`. In the **target repository**, install that tarball and create a suite:
+
+```sh
+npm install -D /absolute/path/to/agentexperience-0.1.0.tgz
+npx trace init
+npx trace validate
+npx trace test
+```
+
+Edit `trace.json` by hand, use the [typed builder](packages/sdk/README.md#nodejs-api), or open an imported project → **Set up SDK & CI → Generate with traceAI**. Generation analyzes the default branch and offers checks based on detected signals, filtered paths and README headings. Only the draft request sends those choices to the configured AI providers, subject to the same quota and fallback as suggestions. Review, edit, download and commit `trace.json` at the root. No automatic commit or CI opt-in occurs. Test names, expected literals and evidence locations appear in reports; never put secrets in a suite.
+
+`npx trace test --ref HEAD --json` reads the committed suite and inputs, ignoring working edits. Exit codes: `0` passed, `1` failed assertions, `2` invalid input or incomplete execution. A suite's pass/fail is independent of the readiness score.
+
+For live suites, review the committed tool arguments. In **Set up SDK & CI → Allow live MCP checks for this run**, supply an authorized sandbox endpoint, load tools and approve the required read-only definitions. **Run in cloud** checks actual MCP responses without a model. Discovery and live runs count against the shared request budget. The endpoint, token, arguments and raw results are not saved in History. Changing the endpoint or a tool definition requires fresh approval. traceAI drafts only static tests.
+
+The GitHub Actions dispatcher currently supports **static suites only**. It cannot inherit a manual approval. A suite containing a live check returns HTTP `424` without calling tools or recording a partial pass.
+
+### Run in TRACE Cloud and GitHub Actions
+
+1. Run `npm run db:migrate` on the TRACE service and configure the GitHub connection above with read-only repository contents. For Actions, `BETTER_AUTH_URL` must use the public HTTPS origin reachable by the runner.
+2. Import the repository. Under **Set up SDK & CI**, **Run in cloud** evaluates the committed default-branch suite, not the draft. History links each result to its commit and shows expected vs. observed values.
+3. In **GitHub Actions**, set exact allowed branch names and workflow path, enable runs and save. Create GitHub Actions **repository variables** `TRACE_PROJECT_ID` (the TRACE project UUID shown here) and `TRACE_URL` (public TRACE origin, no path). No permanent TRACE secret is needed.
+4. Copy [trace.yml](examples/github-actions/trace.yml) to `.github/workflows/trace.yml` in the target repository. Match the workflow's `push.branches` to the allowed branches (default `main`). Protect the workflow and `trace.json` with normal code review. A merge produces a push on the target branch; this is a post-merge check, not a pre-merge gate.
+
+The job uses `id-token: write` and no checkout. TRACE verifies GitHub's signed identity, checks the imported repository ID, workflow and branch, and reads `trace.json` and source at the signed SHA through the owner's linked GitHub account. The job waits for a result and links to private History. Repeated delivery of the same run and attempt reuses its report; an in-progress duplicate returns `409`. A new GitHub rerun attempt creates a new report. A feature branch never becomes the dashboard's current readiness score. Disconnecting GitHub removes CI authorization.
+
+### SDK verification and release
+
+`npm run test:sdk` covers the SDK, packed consumer install, signed identity fixtures and workflow exit codes offline. `npm run test:auth` covers the database integration with mocked GitHub and AI responses. Run `npm run build` to check the production app. Rebuild with `npm run build:sdk` after editing SDK sources during local development.
+
+Before publishing, confirm availability of the unscoped `agentexperience` name, match the evaluator and package versions, inspect `npm pack --workspace agentexperience --dry-run`, and verify a passing push, a failing push and a merge on an authorized test repository against deployed TRACE. Check the exact SHA, private link and report count for each. Publish only the SDK workspace after release approval, never the app.
+
 ### Analyze saved actions with AI
 
 Configure a model key as described below. Select **Analyze actions with AI** in **New test** after entering **Codebase analysis** tasks, or use it on a saved test in **History**. TRACE runs the nine checks and searches the same snapshot for up to 12 additional files by task keywords and relevant paths. It sends the codebase tasks, language, selected paths and excerpts (up to 40 lines and 1,600 characters per file) to OpenRouter, or Groq if OpenRouter is unavailable or returns invalid results. Both may receive the data and charge for a request. Filtering sensitive paths and lines is best effort. Only use this option for tasks and code you are authorized to share.

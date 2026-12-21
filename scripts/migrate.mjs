@@ -88,6 +88,22 @@ try {
       ON project_readiness_run (project_id, created_at DESC);
     CREATE INDEX IF NOT EXISTS readiness_by_test
       ON project_readiness_run (test_id, created_at DESC) WHERE test_id IS NOT NULL;
+    CREATE TABLE IF NOT EXISTS project_ci (
+      project_id uuid PRIMARY KEY REFERENCES project(id) ON DELETE CASCADE,
+      account_id text NOT NULL REFERENCES account(id) ON DELETE CASCADE,
+      enabled boolean NOT NULL DEFAULT false,
+      workflow text NOT NULL,
+      branches text[] NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS project_ci_delivery (
+      project_id uuid NOT NULL REFERENCES project_ci(project_id) ON DELETE CASCADE,
+      github_run text NOT NULL,
+      attempt text NOT NULL,
+      lease uuid NOT NULL UNIQUE DEFAULT gen_random_uuid(),
+      started_at timestamptz NOT NULL DEFAULT now(),
+      report_id uuid REFERENCES project_readiness_run(id) ON DELETE CASCADE,
+      PRIMARY KEY (project_id, github_run, attempt)
+    );
     CREATE TABLE IF NOT EXISTS suggestion_usage (
       user_id text PRIMARY KEY REFERENCES "user"(id) ON DELETE CASCADE,
       window_start timestamptz NOT NULL DEFAULT now(),

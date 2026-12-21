@@ -19,7 +19,7 @@ export type WorkspaceProps = {
   userName: string;
   sidebarOpen: boolean;
   removedExampleIds: string[];
-  imports: { id: string; label: string; description: string; repo: string; history?: ProjectHistory; readiness: ReadinessRun | null }[];
+  imports: { id: string; label: string; description: string; repo: string; runCount: number; history?: ProjectHistory; readiness: ReadinessRun | null }[];
   recentRuns: RecentRun[];
   github: { enabled: boolean; accountId: string | null; canDisconnect: boolean };
 };
@@ -40,8 +40,11 @@ export const workspaceProps: GetServerSideProps<WorkspaceProps> = async ({ req, 
   const [projects, removedExamples, accounts, recent] = await Promise.all([
     database().query<WorkspaceProps["imports"][number]>(
       `SELECT p.id, label, description, repo,
+              (SELECT count(*)::int FROM project_readiness_run WHERE project_id = p.id) AS "runCount",
               (SELECT report || jsonb_build_object('id', id, 'createdAt', created_at, 'testId', test_id)
-               FROM project_readiness_run WHERE project_id = p.id ORDER BY created_at DESC, id DESC LIMIT 1) AS readiness
+               FROM project_readiness_run WHERE project_id = p.id
+                 AND report #>> '{suite,defaultBranch}' IS DISTINCT FROM 'false'
+               ORDER BY created_at DESC, id DESC LIMIT 1) AS readiness
        FROM project p WHERE user_id = $1 ORDER BY p.created_at`,
       [session.user.id],
     ),
@@ -51,7 +54,8 @@ export const workspaceProps: GetServerSideProps<WorkspaceProps> = async ({ req, 
     ),
     auth().api.listUserAccounts({ headers }),
     database().query<RecentRun>(
-      `SELECT r.id, p.id AS "projectId", p.label, t.name, to_json(r.created_at) AS "createdAt"
+      `SELECT r.id, p.id AS "projectId", p.label,
+              CASE WHEN r.report ? 'suite' THEN 'trace.json' ELSE t.name END AS name, to_json(r.created_at) AS "createdAt"
        FROM project_readiness_run r JOIN project p ON p.id = r.project_id
        LEFT JOIN project_test t ON t.id = r.test_id AND t.project_id = p.id
        WHERE p.user_id = $1 ORDER BY r.created_at DESC, r.id DESC LIMIT 8`,
@@ -61,19 +65,29 @@ export const workspaceProps: GetServerSideProps<WorkspaceProps> = async ({ req, 
   const selected = projects.rows.find((project) => project.id === params?.id);
   if (selected) {
     const size = 10;
-    const page = typeof query?.page === "string" && /^[1-9]\d{0,5}$/.test(query.page) ? Number(query.page) : 1;
+    let page = typeof query?.page === "string" && /^[1-9]\d{0,5}$/.test(query.page) ? Number(query.page) : 1;
     // Keep old saved-but-unrun tests accessible without duplicating tests that have runs.
+    const events = `
+      SELECT id, test_id, created_at, true AS ran FROM project_readiness_run WHERE project_id = $1
+      UNION ALL
+      SELECT t.id, t.id, t.created_at, false FROM project_test t
+      WHERE t.project_id = $1 AND NOT EXISTS (
+        SELECT 1 FROM project_readiness_run WHERE project_id = $1 AND test_id = t.id
+      )`;
+    // A bookmarked run can move to an older page as more tests run.
+    if (typeof query?.run === "string" && query.run.length === 36) {
+      const position = await database().query<{ page: number }>(
+        `SELECT 1 + (count(*) / $3)::int AS page
+         FROM (${events}) e JOIN project_readiness_run target ON target.project_id = $1 AND target.id::text = $2
+         WHERE (e.created_at, e.id) > (target.created_at, target.id)`,
+        [selected.id, query.run, size],
+      );
+      page = position.rows[0].page;
+    }
     const history = await database().query<HistoryEntry>(
-      `WITH events AS (
-         SELECT id, test_id, created_at, true AS ran FROM project_readiness_run WHERE project_id = $1
-         UNION ALL
-         SELECT t.id, t.id, t.created_at, false FROM project_test t
-         WHERE t.project_id = $1 AND NOT EXISTS (
-           SELECT 1 FROM project_readiness_run WHERE project_id = $1 AND test_id = t.id
-         )
-         ORDER BY created_at DESC, id DESC LIMIT $2 OFFSET $3
-       )
-       SELECT e.id, e.test_id AS "testId", to_json(e.created_at) AS "createdAt", t.name,
+      `WITH events AS (${events} ORDER BY created_at DESC, id DESC LIMIT $2 OFFSET $3)
+       SELECT e.id, e.test_id AS "testId", to_json(e.created_at) AS "createdAt",
+              CASE WHEN r.report ? 'suite' THEN 'trace.json' ELSE t.name END AS name,
               r.report || jsonb_build_object('id', r.id, 'createdAt', r.created_at, 'testId', r.test_id) AS readiness,
               COALESCE((SELECT jsonb_agg(jsonb_build_object('kind', kind, 'task', task) ORDER BY position)
                         FROM project_test_task WHERE test_id = t.id), '[]') AS tasks

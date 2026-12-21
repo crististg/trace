@@ -1,0 +1,72 @@
+# Save as .github/workflows/trace.yml and set the two repository variables below.
+name: TRACE
+
+on:
+  push:
+    branches: [main]
+
+permissions:
+  id-token: write
+
+jobs:
+  trace:
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - name: Run TRACE suite
+        env:
+          TRACE_URL: ${{ vars.TRACE_URL }}
+          TRACE_PROJECT_ID: ${{ vars.TRACE_PROJECT_ID }}
+        shell: bash
+        run: |
+          node --input-type=module <<'NODE'
+          import { appendFileSync } from "node:fs";
+
+          const env = process.env;
+          let message = "Check TRACE_URL (HTTPS origin) and TRACE_PROJECT_ID.";
+          process.exitCode = 2;
+          try {
+            const base = new URL(env.TRACE_URL);
+            if (base.protocol !== "https:" || base.href !== base.origin + "/" || !env.TRACE_PROJECT_ID) {
+              throw new Error();
+            }
+
+            message = "Could not obtain a GitHub Actions identity. Check id-token: write.";
+            const request = new URL(env.ACTIONS_ID_TOKEN_REQUEST_URL);
+            request.searchParams.set("audience", base.origin);
+            const oidc = await fetch(request, {
+              redirect: "error",
+              headers: { Authorization: `Bearer ${env.ACTIONS_ID_TOKEN_REQUEST_TOKEN}` },
+            });
+            if (!oidc.ok) throw new Error();
+            const { value } = await oidc.json();
+            if (!value) throw new Error();
+            console.log(`::add-mask::${value}`);
+
+            message = "TRACE did not return a suite result.";
+            const response = await fetch(new URL("/api/v1/runs", base), {
+              method: "POST",
+              redirect: "error",
+              headers: { Authorization: `Bearer ${value}`, "Content-Type": "application/json" },
+              body: JSON.stringify({ projectId: env.TRACE_PROJECT_ID }),
+            });
+            if (!response.ok) {
+              message = response.status === 409 ? "A TRACE run is already in progress or recorded."
+                : response.status === 403 ? "Check that CI is enabled for this repository, branch and workflow."
+                : `TRACE request failed (HTTP ${response.status}).`;
+              throw new Error();
+            }
+
+            const { passed, url } = await response.json();
+            const link = new URL(url, base);
+            if (typeof passed !== "boolean" || link.origin !== base.origin || !url.startsWith("/dashboard/")) {
+              throw new Error();
+            }
+            message = `TRACE assertions ${passed ? "passed" : "failed"}. [View run](<${link.href}>)`;
+            process.exitCode = passed ? 0 : 1;
+          } catch {
+            // Do not print tokens, exception details or response bodies.
+            console.error(`::error::${message}`);
+          }
+          appendFileSync(env.GITHUB_STEP_SUMMARY, `${message}\n`);
+          NODE

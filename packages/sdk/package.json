@@ -1,0 +1,26 @@
+{
+  "name": "agentexperience",
+  "version": "0.1.0",
+  "description": "Define and run TRACE agent experience checks on repository snapshots and MCP sandboxes",
+  "type": "module",
+  "engines": { "node": ">=22.18" },
+  "exports": {
+    ".": { "types": "./dist/index.d.ts", "default": "./dist/index.js" },
+    "./core": { "types": "./dist/core.d.ts", "default": "./dist/core.js" },
+    "./mcp": { "types": "./dist/mcp.d.ts", "default": "./dist/mcp.js" },
+    "./schema.json": "./schema.json"
+  },
+  "bin": { "trace": "bin/trace.js" },
+  "files": ["bin/trace.js", "dist", "schema.json", "AGENTS.md"],
+  "peerDependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.3"
+  },
+  "peerDependenciesMeta": {
+    "@modelcontextprotocol/sdk": { "optional": true }
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "prepack": "npm run build",
+    "test": "npm run build && node --test tests/*.test.mjs"
+  }
+}

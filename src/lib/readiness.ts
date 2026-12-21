@@ -1,9 +1,11 @@
+import type { TestResult } from "agentexperience/core";
+
 export const readinessCategories = ["mcp", "sitemap", "instructions"] as const;
 
 export type ReadinessMetric = {
   id: typeof readinessCategories[number];
   score: number;
-  checks: { id: string; path: string | null }[];
+  checks: { id: string; path: string | null; line?: number }[];
   actions?: ActionFinding[];
 };
 
@@ -18,12 +20,24 @@ export type ActionFinding = {
 };
 
 export type ReadinessReport = {
+  repository?: string;
+  commitSha?: string;
   branch: string;
   treeSha: string;
   files: number;
   inspected: number;
   skipped: number;
   metrics: ReadinessMetric[];
+  suite?: {
+    passed: boolean;
+    results: TestResult[];
+    version: number;
+    hash: string;
+    evaluator: string;
+    source: "dashboard" | "github";
+    workflowUrl?: string;
+    defaultBranch: boolean;
+  };
   // Earlier reports stored one uncategorized finding per action.
   actions?: ActionFinding[];
 };

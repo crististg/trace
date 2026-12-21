@@ -1,6 +1,12 @@
 import assert from "node:assert/strict";
 import { generateKeyPairSync, randomUUID, sign } from "node:crypto";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import test from "node:test";
+import { localSnapshot, readSuite, runSuite } from "agentexperience";
+import { SignJWT } from "jose";
+import { mcpFixture } from "./mcp-fixture.mjs";
 
 // Real Better Auth handlers and PostgreSQL, with provider HTTP traffic confined
 // to this test process. No real provider registrations or user data are needed.
@@ -19,6 +25,9 @@ test("Google signup → GitHub link → import → sign in with GitHub on the sa
   let openRouterError;
   let groqError = false;
   let suggestions = ["Find a product", "Add it to the cart"];
+  let suiteSuggestions = [];
+  const pushSha = "abcd".repeat(10);
+  let pushReads = 0;
   let actionResults;
   let canRead = true;
   let truncated = false;
@@ -39,6 +48,7 @@ test("Google signup → GitHub link → import → sign in with GitHub on the sa
   t.mock.method(globalThis, "fetch", async (input, init) => {
     const url = new URL(input.url ?? input);
     switch (url.origin + url.pathname) {
+      case "https://token.actions.githubusercontent.com/.well-known/jwks":
       case "https://www.googleapis.com/oauth2/v3/certs":
         return Response.json({ keys: [{ ...publicKey.export({ format: "jwk" }), kid: id, alg: "RS256" }] });
       case "https://oauth2.googleapis.com/token": {
@@ -62,6 +72,15 @@ test("Google signup → GitHub link → import → sign in with GitHub on the sa
         return Response.json([repo]);
       case "https://api.github.com/repositories/42":
         return Response.json(repo);
+      case `https://api.github.com/repos/fixture/project/git/commits/${pushSha}`:
+        pushReads++;
+        assert.equal(init.headers.Authorization, "Bearer local-github");
+        return Response.json({ sha: pushSha, tree: { sha: "abcde1234567" } });
+      case `https://api.github.com/repos/fixture/project/git/commits/${"1".repeat(40)}`:
+        return Response.json({ sha: pushSha, tree: { sha: "abcde1234567" } });
+      case "https://api.github.com/repos/fixture/project/branches/trunk":
+        return Response.json({ commit: { sha: "d12cefa67890", commit: { tree: { sha: "abcde1234567" } } } });
+      case "https://api.github.com/repos/fixture/project/git/trees/abcde1234567":
       case "https://api.github.com/repos/fixture/project/git/trees/trunk":
         if (!canRead) return new Response(null, { status: 403 });
         return Response.json({ sha: "abcde1234567", truncated, tree: [
@@ -79,6 +98,9 @@ test("Google signup → GitHub link → import → sign in with GitHub on the sa
         prompts.push(JSON.parse(init.body).messages);
         if (openRouterError === "timeout") throw new DOMException("Timed out", "TimeoutError");
         if (openRouterError === "rate") return new Response(null, { status: 429 });
+        if (JSON.parse(init.body).response_format.json_schema.name === "trace_suite") {
+          return Response.json({ choices: [{ message: { content: JSON.stringify({ tests: suiteSuggestions }) } }] });
+        }
         if (JSON.parse(init.body).response_format.json_schema.name === "readiness_actions") {
           return Response.json({ choices: [{ message: { content: JSON.stringify({ results: actionResults }) } }] });
         }
@@ -109,6 +131,9 @@ test("Google signup → GitHub link → import → sign in with GitHub on the sa
   const { default: createTest } = await import("../src/pages/api/projects/[id]/tests.ts");
   const { default: suggest } = await import("../src/pages/api/projects/[id]/suggestions.ts");
   const { default: readiness } = await import("../src/pages/api/projects/[id]/readiness.ts");
+  const { default: discover } = await import("../src/pages/api/projects/[id]/mcp.ts");
+  const { default: suite } = await import("../src/pages/api/projects/[id]/suite.ts");
+  const { default: ci } = await import("../src/pages/api/v1/runs.ts");
   const pool = database();
   t.after(async () => {
     await pool.query('DELETE FROM "user" WHERE email = ANY($1)', [[googleEmail, githubEmail, otherEmail]]);
@@ -161,7 +186,15 @@ test("Google signup → GitHub link → import → sign in with GitHub on the sa
     const res = { setHeader() {}, status(code) { this.code = code; return this; }, json: (data) => data, end() {} };
     return {
       request, oauth, assertLifetime,
+      discover: async (id, body) => {
+        const data = await discover({ method: "POST", headers: headers(), query: { id }, body }, res);
+        return { status: res.code, data };
+      },
       workspace: async (id, query) => (await workspaceProps({ req: { headers: headers() }, res, params: { id }, query })).props,
+      suite: async (id, action, options) => {
+        const data = await suite({ method: "POST", headers: headers(), query: { id }, body: { action, ...options } }, res);
+        return { status: res.code, data };
+      },
       createTest: async (id, task, name, options) => {
         const body = Array.isArray(task) ? { tasks: task, name, ...options } : { task, name, ...options };
         const data = await createTest({ method: "POST", headers: headers(), query: { id }, body }, res);
@@ -455,7 +488,138 @@ test("Google signup → GitHub link → import → sign in with GitHub on the sa
     assert.equal(earlier.hasMore, false);
     assert.equal(earlier.entries[0].testId, saved.data.id);
   });
+  const workflow = ".github/workflows/trace.yml";
+  async function dispatch(overrides = {}, body = { projectId: project.id }) {
+    const ref = overrides.ref ?? "refs/heads/feature/sdk";
+    const token = await new SignJWT({
+      repository_id: "42", repository: repo.full_name, sha: pushSha, ref, ref_type: "branch",
+      workflow_ref: `${repo.full_name}/${workflow}@${ref}`, event_name: "push", run_id: "75", run_attempt: "1",
+      ...overrides,
+    }).setProtectedHeader({ alg: "RS256", kid: id }).setIssuedAt().setExpirationTime("5m")
+      .setIssuer("https://token.actions.githubusercontent.com").setAudience(origin).sign(privateKey);
+    const headers = { authorization: `Bearer ${token}`, "content-type": "application/json" };
+    const res = { setHeader() {}, status(code) { this.code = code; return this; }, end() {}, json: data => data };
+    const data = await ci({ method: "POST", headers, body }, res);
+    return { status: res.code, data };
+  }
+
+  await t.test("SDK runs pin the signed commit, deduplicate delivery and isolate branch history", async t => {
+    const settings = { workflow, enabled: true, branches: ["feature/sdk", "trunk"] };
+    assert.equal((await first.suite(project.id, "settings")).data.enabled, false);
+    assert.equal((await dispatch()).status, 403);
+    assert.equal((await browser().suite(project.id, "run")).status, 401);
+    assert.equal((await second.suite(project.id, "configure", settings)).status, 404);
+    assert.equal((await first.suite(project.id, "configure", { ...settings, branches: ["*"] })).status, 400);
+    assert.equal((await first.suite(project.id, "configure", settings)).status, 200);
+    assert.equal((await dispatch({ event_name: "pull_request" })).status, 401);
+    assert.equal((await dispatch({ repository_id: "43" })).status, 403);
+    assert.equal((await dispatch({ ref: "refs/heads/unlisted" })).status, 403);
+    assert.equal((await dispatch({ workflow_ref: "fixture/project/.github/workflows/other.yml@refs/heads/feature/sdk" })).status, 403);
+    assert.equal((await dispatch({}, { projectId: project.id, sha: pushSha })).status, 400);
+    assert.equal((await dispatch({ sha: "1".repeat(40) })).status, 424);
+    assert.equal(pushReads, 0);
+    assert.equal((await first.suite(project.id, "run")).status, 422, "missing manifest");
+    const calls = prompts.length;
+    files.set("AGENTS.md", "# Setup\nnpm test");
+    files.set("trace.json", JSON.stringify({ version: 1, tests: [
+      { id: "command", name: "Command", assert: { kind: "contains", path: "AGENTS.md", text: "npm test" } },
+      { id: "guide", name: "Guide", assert: { kind: "signal", signal: "instructions.agents" } },
+      { id: "score", name: "Readiness", assert: { kind: "score", category: "instructions", min: 67 } },
+      { id: "doc", name: "Docs", assert: { kind: "fileExists", path: "AGENTS.md" } },
+    ] }));
+    const dir = await mkdtemp(join(tmpdir(), "trace-parity-"));
+    t.after(() => rm(dir, { recursive: true, force: true }));
+    for (const [file, text] of files) await writeFile(join(dir, file), text);
+    const local = await localSnapshot(dir);
+    const expected = await runSuite(await readSuite(local), local);
+    const initial = await first.suite(project.id, "run");
+    assert.equal(initial.status, 200);
+    assert.equal(initial.data.passed, true);
+    const before = (await first.workspace(project.id)).imports[0];
+    assert.deepEqual(before.readiness.suite.results, expected.results);
+    assert.deepEqual(before.readiness.metrics, expected.metrics);
+    assert.equal(before.readiness.suite.source, "dashboard");
+    files.set("AGENTS.md", "# Setup");
+    const [one, two] = await Promise.all([dispatch(), dispatch()]);
+    const completed = [one, two].find(result => result.status === 200);
+    assert.ok(completed, JSON.stringify([one, two]));
+    assert.equal(completed.data.passed, false);
+    assert.deepEqual(await dispatch(), completed);
+    assert.equal(pushReads, 1);
+    const after = (await first.workspace(project.id)).imports[0];
+    assert.equal(after.runCount, before.runCount + 1);
+    assert.deepEqual(after.readiness, before.readiness);
+    const run = after.history.entries[0].readiness;
+    assert.equal(run.commitSha, pushSha);
+    assert.equal(run.branch, "feature/sdk");
+    assert.equal(run.suite.hash, before.readiness.suite.hash);
+    assert.equal(run.suite.passed, false);
+    assert.equal(run.suite.workflowUrl, "https://github.com/fixture/project/actions/runs/75/attempts/1");
+    assert.equal(completed.data.url, `/dashboard/projects/${project.id}/history?run=${run.id}#run-${run.id}`);
+    assert.equal((await dispatch({ ref: "refs/heads/trunk", run_id: "76" })).status, 200);
+    assert.equal((await first.workspace(project.id)).imports[0].readiness.suite.passed, false);
+    await pool.query(
+      `INSERT INTO project_ci_delivery (project_id, github_run, attempt, started_at)
+       VALUES ($1, '75', '2', now() - interval '2 minutes')`, [project.id]);
+    const retry = await dispatch({ run_attempt: "2" });
+    assert.equal(retry.status, 200, "an interrupted attempt can be reclaimed");
+    assert.notEqual(retry.data.url, completed.data.url);
+    assert.deepEqual(await dispatch({ run_attempt: "2" }), retry);
+    assert.equal((await first.suite(project.id, "configure", { ...settings, enabled: false })).status, 200);
+    assert.equal((await dispatch()).status, 403);
+    assert.equal((await first.suite(project.id, "configure", settings)).status, 200);
+    assert.equal(prompts.length, calls, "no AI requests during execution");
+  });
+  await t.test("traceAI only drafts validated checks with evidence; no run or automatic changes", async () => {
+    const before = (await first.workspace()).imports[0].runCount;
+    const generate = () => first.suite(project.id, "generate", { language: "en" });
+    await pool.query('UPDATE suggestion_usage SET requests = 20 WHERE user_id = (SELECT id FROM "user" WHERE email = $1)', [googleEmail]);
+    assert.equal((await generate()).status, 429);
+    await pool.query('DELETE FROM suggestion_usage WHERE user_id = (SELECT id FROM "user" WHERE email = $1)', [googleEmail]);
+    process.env.GROQ_API_KEY = "";
+    suiteSuggestions = [{ id: "guide", name: "Agent instructions", key: "instructions.agents" }];
+    const draft = await generate();
+    assert.equal(draft.status, 200);
+    assert.deepEqual(draft.data.suite.tests[0].assert, { kind: "signal", signal: "instructions.agents" });
+    assert.doesNotMatch(prompts.at(-1)[1].content, /Private paragraph|credentials.ts|\.env.local|local-github|# Setup/);
+    suiteSuggestions[0].key = "file:../instructions.md";
+    assert.equal((await generate()).status, 502);
+    assert.equal((await first.workspace()).imports[0].runCount, before);
+    files.clear();
+  });
+  await t.test("manual SDK runs require fresh MCP approvals; CI never inherits them", async t => {
+    const { endpoint, calls, product } = await mcpFixture(t);
+    const before = (await first.workspace()).imports[0].runCount;
+    const modelCalls = prompts.length;
+    files.set("trace.json", JSON.stringify({ version: 1, tests: [{
+      id: "stock", name: "In stock", assert: {
+        kind: "mcp", tool: "product.find", arguments: { query: "structured" },
+        expect: { path: ["products", "0", "inStock"], equals: true },
+      },
+    }] }));
+    const { data } = await first.discover(project.id, { ...endpoint, suite: true });
+    assert.deepEqual(data.tools.map(tool => tool.name), ["product.find"]);
+    const mcp = { ...endpoint, tools: [data.tools[0].fingerprint] };
+    assert.equal((await second.suite(project.id, "run", { mcp })).status, 404);
+    assert.equal((await first.suite(project.id, "run")).status, 424);
+    assert.deepEqual(calls, []);
+    const result = await first.suite(project.id, "run", { mcp });
+    assert.equal(result.status, 200);
+    assert.equal(result.data.passed, true);
+    const latest = (await first.workspace(project.id)).imports[0].history.entries[0].readiness;
+    assert.equal(latest.suite.results[0].observed, "matched");
+    assert.doesNotMatch(JSON.stringify(latest), /fixture-bearer|fixture-result|test-session|query|127\.0\.0\.1/);
+    product.description = "Definition changed";
+    assert.equal((await first.suite(project.id, "run", { mcp })).status, 424);
+    assert.equal((await dispatch({ run_id: "120" })).status, 424);
+    assert.equal(calls.length, 1);
+    assert.equal((await first.workspace()).imports[0].runCount, before + 1);
+    assert.equal(prompts.length, modelCalls);
+    files.clear();
+  });
   assert.equal((await first.request("unlink-account", { accountId: linked.github.accountId })).status, 200);
+  assert.equal((await dispatch()).status, 403);
+  assert.equal((await first.suite(project.id, "run")).status, 409);
   assert.equal((await first.run(project.id)).status, 409);
   assert.equal((await first.repositories()).connected, false);
   assert.equal((await first.suggest(project.id, "codebase")).status, 409);

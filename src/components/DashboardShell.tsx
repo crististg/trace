@@ -7,6 +7,7 @@ import { Bar, BarChart, CartesianGrid, XAxis, YAxis } from "recharts";
 import { cn } from "@/lib/utils";
 import { exampleProjects } from "@/lib/example-projects";
 import { scoreTone, type Score } from "@/lib/scores";
+import SuiteSetup, { SuiteResults, SuiteStatus } from "@/components/SuiteSetup";
 import type { ReadinessRun } from "@/lib/readiness";
 import { useLanguage } from "@/lib/language";
 import { languageOptions } from "@/lib/translations";
@@ -553,7 +554,7 @@ function IndexVisual({ item }: { item: Score }) {
   );
 }
 
-function ProjectDetail({ project, section }: { project: Project; section?: ProjectSection }) {
+function ProjectDetail({ project, section }: { project: Project; section?: ProjectSection | "history" }) {
   const { t } = useLanguage();
   const router = useRouter();
   const projectPath = `/dashboard/projects/${encodeURIComponent(project.id)}`;
@@ -571,7 +572,7 @@ function ProjectDetail({ project, section }: { project: Project; section?: Proje
           { icon: "home", label: t("nav.home"), href: "/dashboard" },
           { icon: "folder", label: t("nav.projects"), href: "/dashboard/projects" },
           { icon: "file", label: projectTitle(project), href: projectPath },
-          ...(section ? [{ icon: section, label: t(`summary.${section}`) }] : []),
+          ...(section && section !== "history" ? [{ icon: section, label: t(`summary.${section}`) }] : []),
         ]}
       />
       {!section && (
@@ -580,6 +581,7 @@ function ProjectDetail({ project, section }: { project: Project; section?: Proje
             <h1>{projectTitle(project)}</h1>
             <p>{project.description || t("projects.emptyDescription")}</p>
             {project.repo ? <p className="project-repo">{project.repo}</p> : null}
+            {project.repo && <SuiteSetup key={project.id} projectId={project.id} repo={project.repo} />}
             <RemoveProject id={project.id} label={project.label} repo={project.repo} />
           </div>
           <div className="flex shrink-0 flex-col items-center gap-2">
@@ -588,7 +590,7 @@ function ProjectDetail({ project, section }: { project: Project; section?: Proje
           </div>
         </div>
       )}
-      <ProjectSummary
+      {section !== "history" && <ProjectSummary
         projectPath={projectPath}
         section={section}
         scores={project.scores}
@@ -648,8 +650,8 @@ function ProjectDetail({ project, section }: { project: Project; section?: Proje
             </Tabs>
           </>
         ) : null}
-      </ProjectSummary>
-      {!section && history && (history.entries.length > 0 || history.page > 1) && (
+      </ProjectSummary>}
+      {(!section || section === "history") && history && (history.entries.length > 0 || history.page > 1) && (
         <Card id="history" tabIndex={-1} aria-labelledby="history-title" className="gap-0 py-0">
           <h2 id="history-title" className="m-0! border-b px-4 py-3 text-base">{t("nav.history")}</h2>
           <ul className="divide-y px-4">
@@ -660,7 +662,7 @@ function ProjectDetail({ project, section }: { project: Project; section?: Proje
                     <ChevronRightIcon className="size-4 shrink-0 group-open/test:rotate-90" aria-hidden="true" />
                     <span className="min-w-0 flex-1">
                       <span className="block truncate font-medium">
-                        {test.name ?? (test.tasks.length === 1 ? test.tasks[0].task : t(test.testId ? "test.general" : "summary.readiness"))}
+                        {test.readiness?.suite ? `trace.json · ${test.readiness.branch}` : test.name ?? (test.tasks.length === 1 ? test.tasks[0].task : t(test.testId ? "test.general" : "summary.readiness"))}
                       </span>
                       <span className="text-xs text-muted-foreground">
                         <time dateTime={test.createdAt}>{runTime(test.createdAt)}</time>
@@ -669,6 +671,7 @@ function ProjectDetail({ project, section }: { project: Project; section?: Proje
                       </span>
                     </span>
                     <span className="shrink-0 text-right text-sm font-medium tabular-nums">
+                      {test.readiness?.suite && <SuiteStatus passed={test.readiness.suite.passed} />}
                       {test.readiness ? `${overallScore(test.readiness.metrics)}/100` : t("test.notRun")}
                     </span>
                   </summary>
@@ -686,6 +689,7 @@ function ProjectDetail({ project, section }: { project: Project; section?: Proje
                   {test.readiness && (
                     <div className="space-y-2 pb-4 pl-7">
                       <ReadinessInfo run={test.readiness} />
+                      {test.readiness.suite && <SuiteResults run={test.readiness} />}
                       <ReadinessBreakdown run={test.readiness} />
                     </div>
                   )}
@@ -1104,7 +1108,7 @@ export default function DashboardShell({
 }: WorkspaceProps & {
   view?: "home" | "projects" | "project" | "settings" | "preferences" | "connections";
   projectId?: string;
-  projectSection?: ProjectSection;
+  projectSection?: ProjectSection | "history";
 }) {
   const examples = startingProjects.filter((project) => !removedExampleIds.includes(project.id));
   const projects: Project[] = [...imports, ...examples];
