@@ -1,0 +1,10 @@
+node_modules
+packages/*/node_modules
+packages/*/dist
+.next
+.git
+.env*
+!.env.example
+.trace-db
+docs
+tests

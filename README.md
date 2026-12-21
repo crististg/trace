@@ -79,6 +79,25 @@ The job uses `id-token: write` and no checkout. TRACE verifies GitHub's signed i
 
 Before publishing, confirm availability of the unscoped `agentexperience` name, match the evaluator and package versions, inspect `npm pack --workspace agentexperience --dry-run`, and verify a passing push, a failing push and a merge on an authorized test repository against deployed TRACE. Check the exact SHA, private link and report count for each. Publish only the SDK workspace after release approval, never the app.
 
+### Run Agent performance tasks
+
+Agent performance tasks run in a real browser against the project's live site. The web app only queues them; a separate **runner** process claims queued rows from the `agent_run` table (`FOR UPDATE SKIP LOCKED`, woken by `NOTIFY agent_run`), drives Chromium with Playwright and writes back the result and each step.
+
+1. On a project page, under **Agent performance**, save the site URL (a public `http(s)` origin; prefer staging) and choose **Run agent tasks** for a saved test. Each click counts once against the shared AI request budget; only one batch per project can be pending.
+2. Start the runner next to the app: `npm run runner`. It needs `DATABASE_URL` and `OPENROUTER_API_KEY` or `GROQ_API_KEY`, plus Playwright's Chromium (`npx playwright install --with-deps chromium`). Or build the container, which already includes Chromium and its libraries:
+
+   ```sh
+   docker build -f runner/Dockerfile -t trace-runner .
+   docker run --rm --env-file .env.local \
+     -e DATABASE_URL=postgres://USER:PASSWORD@host.docker.internal:55432/trace trace-runner
+   ```
+
+Each step sends the task, current URL, the last eight actions and the page's ARIA snapshot (up to 12,000 characters) to the configured model, which picks one action: click, fill, select, press, goto, scroll, back or done. A run stops at 15 steps or 3 minutes. **Passed** means the agent reported success; this is the agent's own claim, not yet checked by a separate judge. A crashed browser or unreachable site is retried once and then marked **Error**.
+
+Every run uses a fresh browser context without downloads or service workers. Requests to non-HTTP schemes and to hosts that resolve to private, loopback or link-local addresses are blocked (set `TRACE_RUNNER_ALLOW_PRIVATE=1` outside production to test a local site). The browser resolves names itself, so this check is best effort: in production, run the runner in its own network with egress rules that deny private ranges and the cloud metadata endpoint. The agent is told not to buy, pay, enter real personal data or submit forms that change data, but it cannot be guaranteed to obey; only point it at sites you are authorized to test.
+
+`npm run test:runner` covers the browser loop against a local fixture site with scripted decisions, and the queue against the migrated database.
+
 ### Analyze saved actions with AI
 
 Configure a model key as described below. Select **Analyze actions with AI** in **New test** after entering **Codebase analysis** tasks, or use it on a saved test in **History**. TRACE runs the nine checks and searches the same snapshot for up to 12 additional files by task keywords and relevant paths. It sends the codebase tasks, language, selected paths and excerpts (up to 40 lines and 1,600 characters per file) to OpenRouter, or Groq if OpenRouter is unavailable or returns invalid results. Both may receive the data and charge for a request. Filtering sensitive paths and lines is best effort. Only use this option for tasks and code you are authorized to share.

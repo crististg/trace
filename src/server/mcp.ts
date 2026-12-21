@@ -11,7 +11,7 @@ import { maxSelectedTools } from "@/lib/performance";
 
 type Endpoint = { url: URL; token: string };
 
-function publicAddress(address: string) {
+export function publicAddress(address: string) {
   const ip = ipaddr.parse(address);
   return ip.range() === "unicast" && (ip.kind() === "ipv4" || ip.match(ipaddr.parse("2000::"), 3));
 }

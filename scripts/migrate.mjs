@@ -104,6 +104,36 @@ try {
       report_id uuid REFERENCES project_readiness_run(id) ON DELETE CASCADE,
       PRIMARY KEY (project_id, github_run, attempt)
     );
+    -- Agent performance tasks run in a browser against the project's live site.
+    ALTER TABLE project ADD COLUMN IF NOT EXISTS site_url text
+      CHECK (site_url IS NULL OR char_length(site_url) <= 2048);
+    -- One row per task per request; the runner claims queued rows with SKIP LOCKED.
+    -- Task text and site URL are copied so later edits do not rewrite history.
+    CREATE TABLE IF NOT EXISTS agent_run (
+      id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+      batch_id uuid NOT NULL,
+      project_id uuid NOT NULL REFERENCES project(id) ON DELETE CASCADE,
+      test_id uuid REFERENCES project_test(id) ON DELETE SET NULL,
+      position smallint NOT NULL CHECK (position > 0),
+      task text NOT NULL CHECK (char_length(task) BETWEEN 1 AND 2000),
+      site_url text NOT NULL,
+      status text NOT NULL DEFAULT 'queued'
+        CHECK (status IN ('queued', 'running', 'passed', 'failed', 'error')),
+      attempts smallint NOT NULL DEFAULT 0,
+      lease_until timestamptz,
+      model text,
+      steps jsonb NOT NULL DEFAULT '[]',
+      answer text,
+      error text,
+      created_at timestamptz NOT NULL DEFAULT now(),
+      started_at timestamptz,
+      finished_at timestamptz,
+      UNIQUE (batch_id, position)
+    );
+    CREATE INDEX IF NOT EXISTS agent_run_pending
+      ON agent_run (created_at) WHERE status IN ('queued', 'running');
+    CREATE INDEX IF NOT EXISTS agent_run_by_project
+      ON agent_run (project_id, created_at DESC);
     CREATE TABLE IF NOT EXISTS suggestion_usage (
       user_id text PRIMARY KEY REFERENCES "user"(id) ON DELETE CASCADE,
       window_start timestamptz NOT NULL DEFAULT now(),

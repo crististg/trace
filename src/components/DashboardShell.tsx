@@ -8,6 +8,7 @@ import { cn } from "@/lib/utils";
 import { exampleProjects } from "@/lib/example-projects";
 import { scoreTone, type Score } from "@/lib/scores";
 import SuiteSetup, { SuiteResults, SuiteStatus } from "@/components/SuiteSetup";
+import AgentRuns, { type AgentTest } from "@/components/AgentRuns";
 import type { ReadinessRun } from "@/lib/readiness";
 import { useLanguage } from "@/lib/language";
 import { languageOptions } from "@/lib/translations";
@@ -565,6 +566,14 @@ function ProjectDetail({ project, section }: { project: Project; section?: Proje
     router.replace(section ? router.asPath : runPath(project.id, run.id)));
   const [indexId, setIndexId] = useState(project.scores?.[0]?.id ?? "");
   const selectedIndex = project.scores?.find((item) => item.id === indexId) ?? project.scores?.[0];
+  // Saved tests with Agent performance tasks, once each (a test appears per run in History).
+  const agentTests: AgentTest[] = [];
+  for (const entry of history?.entries ?? []) {
+    const tasks = entry.tasks.filter((item) => item.kind === "performance").length;
+    if (entry.testId && tasks && !agentTests.some((item) => item.testId === entry.testId)) {
+      agentTests.push({ testId: entry.testId, tasks, label: entry.name ?? entry.tasks[0].task.slice(0, 60) });
+    }
+  }
   return (
     <>
       <Breadcrumb
@@ -590,6 +599,7 @@ function ProjectDetail({ project, section }: { project: Project; section?: Proje
           </div>
         </div>
       )}
+      {!section && project.repo && <AgentRuns key={project.id} projectId={project.id} tests={agentTests} />}
       {section !== "history" && <ProjectSummary
         projectPath={projectPath}
         section={section}

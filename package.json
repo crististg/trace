@@ -13,7 +13,9 @@
     "db:local": "node scripts/local-db.mjs",
     "db:stop": "pg_ctl -D .trace-db stop",
     "db:migrate": "node --env-file-if-exists=.env.local --import tsx scripts/migrate.mjs",
+    "runner": "node --env-file-if-exists=.env.local --import tsx runner/index.ts",
     "test:auth": "npm run build:sdk && node --env-file-if-exists=.env.local --import tsx --test tests/auth.test.mjs",
+    "test:runner": "node --env-file-if-exists=.env.local --import tsx --test tests/runner.test.mjs",
     "build": "next build",
     "start": "next start",
     "lint": "eslint"
@@ -31,6 +33,7 @@
     "metal-fx": "^2.0.11",
     "next": "16.4.6",
     "pg": "^8.23.1",
+    "playwright": "1.66.1",
     "react": "19.3.0",
     "react-dom": "19.3.0",
     "recharts": "^3.8.0",
