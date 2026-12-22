@@ -125,7 +125,7 @@ test("Google signup → GitHub link → import → sign in with GitHub on the sa
     }
   });
   const { auth, database } = await import("../src/server/auth.ts");
-  const { workspaceProps } = await import("../src/server/pages.ts");
+  const { dashboardProps, workspaceProps } = await import("../src/server/pages.ts");
   const { default: repos } = await import("../src/pages/api/github/repos.ts");
   const { default: removeProject } = await import("../src/pages/api/projects/[id].ts");
   const { default: createTest } = await import("../src/pages/api/projects/[id]/tests.ts");
@@ -191,6 +191,7 @@ test("Google signup → GitHub link → import → sign in with GitHub on the sa
         return { status: res.code, data };
       },
       workspace: async (id, query) => (await workspaceProps({ req: { headers: headers() }, res, params: { id }, query })).props,
+      dashboard: async (query = {}) => (await dashboardProps({ req: { headers: headers() }, res, query })).props,
       suite: async (id, action, options) => {
         const data = await suite({ method: "POST", headers: headers(), query: { id }, body: { action, ...options } }, res);
         return { status: res.code, data };
@@ -336,6 +337,13 @@ test("Google signup → GitHub link → import → sign in with GitHub on the sa
     const afterRerun = await first.workspace(project.id);
     assert.deepEqual(afterRerun.imports[0].history.entries.map((item) => item.readiness), [run, performance.readiness, mixed.readiness]);
     assert.deepEqual(afterRerun.recentRuns.map((item) => item.id), [run.id, performance.readiness.id, mixed.readiness.id]);
+    const home = await first.dashboard();
+    assert.equal(afterRerun.latestRuns, undefined, "full dashboard reports are not sent to other pages");
+    assert.equal(home.latestRuns.hasMore, false);
+    assert.deepEqual(home.latestRuns.entries, afterRerun.imports[0].history.entries.map(entry => ({
+      ...entry, projectId: project.id, label: afterRerun.imports[0].label,
+    })));
+    assert.deepEqual((await second.dashboard()).latestRuns.entries, []);
     assert.deepEqual((await second.workspace(project.id)).recentRuns, []);
     assert.deepEqual((await first.workspace()).imports[0].readiness, run);
     canRead = false;
@@ -487,6 +495,17 @@ test("Google signup → GitHub link → import → sign in with GitHub on the sa
     const earlier = (await first.workspace(project.id, { page: "2" })).imports[0].history;
     assert.equal(earlier.hasMore, false);
     assert.equal(earlier.entries[0].testId, saved.data.id);
+    const home = await first.dashboard();
+    const allRuns = [...latest.entries, ...earlier.entries];
+    for (let page = 1; page <= Math.ceil(allRuns.length / 3); page++) {
+      const result = await first.dashboard({ page: String(page) });
+      assert.equal(result.latestRuns.page, page);
+      assert.equal(result.latestRuns.hasMore, page * 3 < allRuns.length);
+      assert.deepEqual(result.latestRuns.entries.map(entry => entry.id),
+        allRuns.slice((page - 1) * 3, page * 3).map(entry => entry.id));
+      assert.deepEqual(result.recentRuns, home.recentRuns, "paging does not replace the sidebar history");
+    }
+    assert.deepEqual((await first.dashboard()).latestRuns, home.latestRuns, "returning keeps the original runs");
   });
   const workflow = ".github/workflows/trace.yml";
   async function dispatch(overrides = {}, body = { projectId: project.id }) {
@@ -554,6 +573,11 @@ test("Google signup → GitHub link → import → sign in with GitHub on the sa
     assert.equal(run.branch, "feature/sdk");
     assert.equal(run.suite.hash, before.readiness.suite.hash);
     assert.equal(run.suite.passed, false);
+    const [ciRun, dashboardRun] = (await first.dashboard()).latestRuns.entries;
+    assert.equal(ciRun.id, run.id);
+    assert.equal(ciRun.readiness.branch, "feature/sdk");
+    assert.equal(ciRun.readiness.suite.passed, false);
+    assert.equal(dashboardRun.readiness.suite.passed, true);
     assert.equal(run.suite.workflowUrl, "https://github.com/fixture/project/actions/runs/75/attempts/1");
     assert.equal(completed.data.url, `/dashboard/projects/${project.id}/history?run=${run.id}#run-${run.id}`);
     assert.equal((await dispatch({ ref: "refs/heads/trunk", run_id: "76" })).status, 200);

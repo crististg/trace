@@ -131,12 +131,69 @@ test("working edits and untracked files differ from a pinned Git suite and blobs
   await writeFile(config, "invalid working suite");
   const report = JSON.parse(trace(root, 0, "test", "--json", "--ref", "HEAD").stdout);
   assert.equal(report.passed, true);
+  const saved = JSON.parse(trace(root, 0, "run", "--json", "--ref", "HEAD").stdout);
+  assert.equal(saved.ref, pinned.revision);
+  assert.match(saved.ref, /^[0-9a-f]{40,64}$/);
+  assert.deepEqual(saved.results, report.results);
+  assert.deepEqual((await localSnapshot(root)).files, working.files.map(file =>
+    file.path === "trace.json" ? { ...file, size: "invalid working suite".length } : file));
   assert.equal(report.results[0].line, 2);
   assert.equal(report.results[0].path, "run guide.md");
   trace(root, 2, "test", "--ref", "nonexistent");
   await assert.rejects(localSnapshot(root, "--help"), /Invalid Git ref/);
   git(root, "commit", "-qm", "move HEAD");
   assert.equal(await pinned.read(pinned.files.find(f => f.path === "run guide.md")), "Guide\nnpm test\n");
+});
+
+test("full reports preserve readiness losses even when all suite assertions pass", async t => {
+  const root = await project(t);
+  await writeFile(join(root, "README.md"), "Start here");
+  trace(root, 0, "init");
+  await writeFile(join(root, "AGENTS.md"), "Run npm test");
+  trace(root, 0, "test");
+  assert.deepEqual(JSON.parse(trace(root, 0, "reports", "--json").stdout), []);
+  const first = JSON.parse(trace(root, 0, "run", "--json").stdout);
+  assert.deepEqual(JSON.parse(trace(root, 0, "reports", first.id, "--json").stdout), first);
+  assert.match(trace(root, 0, "reports", "latest", "--verbose").stdout, /instructions.examples: AGENTS.md:1/);
+  trace(root, 0, "baseline", "set");
+  trace(root, 0, "baseline", "set", "before", "--from", first.id);
+  assert.deepEqual(JSON.parse(trace(root, 0, "baseline", "list", "--json").stdout), ["before", "default"]);
+  assert.equal(JSON.parse(trace(root, 0, "baseline", "show", "before", "--json").stdout).reportId, first.id);
+  await writeFile(join(root, "AGENTS.md"), "Start here");
+  const next = JSON.parse(trace(root, 1, "run", "--compare-baseline", "--json").stdout);
+  assert.equal(next.passed, true);
+  assert.deepEqual(next.comparison.regressions, ["instructions: 67% → 33%", "instructions.examples: lost signal"]);
+  assert.match(trace(root, 1, "baseline", "compare", "before", "--report", next.id).stdout, /lost signal/);
+  trace(root, 0, "baseline", "compare", "--report", first.id);
+  trace(root, 2, "test", "--compare-baseline");
+  trace(root, 2, "run", "--compare-baseline", "missing");
+  assert.equal(JSON.parse(trace(root, 0, "reports", "latest", "--json").stdout).id, next.id);
+});
+
+test("focused runs, failed reruns and partial reports cannot replace a full baseline", async t => {
+  const root = await project(t);
+  const tests = ["a", "b", "c"].map(id => ({ id, name: id, assert: { kind: "fileExists", path: id } }));
+  await writeFile(join(root, "trace.json"), JSON.stringify({ version: 1, tests }));
+  await writeFile(join(root, "a"), "ok");
+  const full = JSON.parse(trace(root, 1, "run", "--json").stdout);
+  assert.equal(full.partial, false);
+  trace(root, 0, "baseline", "set");
+  await writeFile(join(root, "b"), "fixed");
+  const partial = JSON.parse(trace(root, 1, "run", "--failed", "--json").stdout);
+  assert.equal(partial.partial, true);
+  assert.deepEqual(partial.results.map(r => r.id), ["b", "c"]);
+  assert.deepEqual(JSON.parse(trace(root, 0, "reports", "latest", "c", "--json").stdout), partial.results[1]);
+  trace(root, 2, "baseline", "set");
+  trace(root, 2, "baseline", "compare");
+  trace(root, 2, "run", "--failed", "--compare-baseline");
+  trace(root, 2, "run", "--scenario", "a", "--failed");
+  trace(root, 2, "run", "--scenario", "a,unknown");
+  trace(root, 0, "test", "--scenario", "b,a", "--scenario", "b");
+  await writeFile(join(root, "c"), "fixed");
+  const fixed = JSON.parse(trace(root, 0, "run", "--failed", "--json").stdout);
+  assert.deepEqual(fixed.results.map(r => r.id), ["c"]);
+  assert.equal(JSON.parse(trace(root, 0, "run", "--failed", "--json").stdout).skipped, true);
+  assert.match(trace(root, 0, "run", "--compare-baseline").stdout, /IMPROVED c/);
 });
 
 test("links cannot supply files, even when swapped in after listing", { skip: process.platform === "win32" }, async t => {

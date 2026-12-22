@@ -55,8 +55,8 @@ function MetricValue({ score }: { score?: number }) {
 
   return (
     <>
-      <span aria-hidden="true" className="hidden h-1 w-16 overflow-hidden rounded-full bg-border @xs:block @sm:w-24">
-        <span className="block h-full" style={{ width: `${score}%`, backgroundColor: `var(--score-${scoreTone(score)})` }} />
+      <span aria-hidden="true" className="hidden h-1 w-16 overflow-hidden rounded-full bg-foreground/6 dark:bg-border @xs:block @sm:w-24">
+        <span className="block h-full" style={{ width: `${score}%`, backgroundColor: `var(--score-${scoreTone(score)}-fill)` }} />
       </span>
       <span className="w-8 text-right font-semibold tabular-nums">
         <span aria-hidden="true">{score}</span>

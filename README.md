@@ -53,8 +53,11 @@ The npm package name is `agentexperience`; its CLI command is `trace`. Before pu
 npm install -D /absolute/path/to/agentexperience-0.1.0.tgz
 npx trace init
 npx trace validate
-npx trace test
+npx trace run
+npx trace reports latest --verbose
 ```
+
+`trace test` runs without saving. `trace run` saves private local reports. Use `trace run --failed` for focused reruns, `trace baseline set` to save a full reference, and `trace run --compare-baseline` to catch regressions in checks and individual readiness signals. See [baselines](packages/sdk/README.md#baselines) for CI usage. For [weighted prompt scenarios](packages/sdk/README.md#prompt-scenarios), use `--suite trace.prompts.json` with an explicit local agent. Keep prompts out of the cloud `trace.json`: cloud runs reject them without sending them to a model.
 
 Edit `trace.json` by hand, use the [typed builder](packages/sdk/README.md#nodejs-api), or open an imported project → **Set up SDK & CI → Generate with traceAI**. Generation analyzes the default branch and offers checks based on detected signals, filtered paths and README headings. Only the draft request sends those choices to the configured AI providers, subject to the same quota and fallback as suggestions. Review, edit, download and commit `trace.json` at the root. No automatic commit or CI opt-in occurs. Test names, expected literals and evidence locations appear in reports; never put secrets in a suite.
 

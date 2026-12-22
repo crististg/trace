@@ -13,6 +13,10 @@ export function runError(status: number, analyzeActions: boolean) {
   return analyzeActions ? "readiness.analysisError" : "readiness.error";
 }
 
+export function historyPath(projectId: string) {
+  return `/dashboard/projects/${encodeURIComponent(projectId)}/history`;
+}
+
 export function runPath(projectId: string, runId: string) {
   return `/dashboard/projects/${encodeURIComponent(projectId)}?run=${encodeURIComponent(runId)}#run-${encodeURIComponent(runId)}`;
 }

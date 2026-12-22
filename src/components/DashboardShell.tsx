@@ -2,7 +2,7 @@ import { createContext, Fragment, useContext, useEffect, useRef, useState, useSy
 import type { CSSProperties, ReactNode } from "react";
 import Link from "next/link";
 import { useRouter } from "next/router";
-import { ChartNoAxesColumnIcon, ChevronDownIcon, ChevronRightIcon, CircleDotIcon, ClockIcon, FileIcon, FolderIcon, HomeIcon, LinkIcon, LogOutIcon, PanelLeftIcon, PlusIcon, SearchIcon, SettingsIcon, SlidersHorizontalIcon } from "lucide-react";
+import { ChartNoAxesColumnIcon, ChevronDownIcon, ChevronRightIcon, CircleDotIcon, ClockIcon, FileIcon, FolderIcon, GitBranchIcon, HomeIcon, LinkIcon, LogOutIcon, PanelLeftIcon, PlusIcon, SearchIcon, SettingsIcon, SlidersHorizontalIcon } from "lucide-react";
 import { Bar, BarChart, CartesianGrid, XAxis, YAxis } from "recharts";
 import { cn } from "@/lib/utils";
 import { exampleProjects } from "@/lib/example-projects";
@@ -13,14 +13,14 @@ import type { ReadinessRun } from "@/lib/readiness";
 import { useLanguage } from "@/lib/language";
 import { languageOptions } from "@/lib/translations";
 import { authClient } from "@/lib/auth-client";
-import type { ProjectHistory, WorkspaceProps } from "@/server/pages";
+import type { DashboardRun, HistoryEntry, ProjectHistory, WorkspaceProps } from "@/server/pages";
 import Connections from "@/components/Connections";
 import CommandPalette from "@/components/CommandPalette";
 import NewTestRing from "@/components/NewTestRing";
 import { ScoreRing } from "@/components/TestRingButton";
 import ProjectSummary, { ReadinessBreakdown, type ProjectSection } from "@/components/ProjectSummary";
-import { ReadinessInfo, runPath, runTime, useReadiness } from "@/components/Readiness";
-import RemoveProject from "@/components/RemoveProject";
+import { historyPath, ReadinessInfo, runPath, runTime, useReadiness } from "@/components/Readiness";
+import ProjectActions from "@/components/ProjectActions";
 import { Avatar, AvatarFallback } from "@/components/ui/avatar";
 import { Button } from "@/components/ui/button";
 import { Breadcrumb as Crumbs, BreadcrumbItem, BreadcrumbLink, BreadcrumbList, BreadcrumbPage, BreadcrumbSeparator } from "@/components/ui/breadcrumb";
@@ -53,6 +53,7 @@ type ProjectRun = {
 type Project = Entry & {
   description: string;
   repo?: string;
+  runCount?: number;
   history?: ProjectHistory;
   readiness?: ReadinessRun | null;
   scores?: Score[];
@@ -348,6 +349,23 @@ function OpenTasks({ projects }: { projects: Project[] }) {
   );
 }
 
+function ProjectRunLink({ project }: { project: Project }) {
+  const { t } = useLanguage();
+  const { runCount } = project;
+  if (runCount === undefined) return null;
+  return (
+    <Link
+      href={historyPath(project.id)}
+      className="relative z-2 inline-flex min-h-6 items-center gap-1.5 align-middle tabular-nums hover:underline focus-visible:underline"
+    >
+      <ClockIcon aria-hidden="true" className="size-3.5 shrink-0" />
+      <span className="sr-only">{t("nav.history")}: </span>
+      {t(runCount === 1 ? "history.one" : "history.many", runCount)}
+      <ChevronRightIcon aria-hidden="true" className="size-3.5 shrink-0" />
+    </Link>
+  );
+}
+
 function ProjectCards({ projects, allowCreate = false }: { projects: Project[]; allowCreate?: boolean }) {
   const { t } = useLanguage();
   return (
@@ -359,8 +377,16 @@ function ProjectCards({ projects, allowCreate = false }: { projects: Project[]; 
           <Card key={project.id} className={cn("project-tile h-full min-w-0", total === null ? "is-empty" : `is-${scoreTone(total)}`)}>
             <Link className="project-link" aria-label={projectTitle(project)} href={`/dashboard/projects/${project.id}`} />
             <CardHeader>
-              <CardTitle className="font-sans wrap-anywhere">{projectTitle(project)}</CardTitle>
-              <CardDescription className="wrap-anywhere">{project.description || t("projects.emptyDescription")}</CardDescription>
+              <div className="min-w-0">
+                <CardTitle className="flex items-center gap-1 font-sans">
+                  <span className="min-w-0 wrap-anywhere">{projectTitle(project)}</span>
+                  <ProjectActions project={project} />
+                </CardTitle>
+                <CardDescription className="flex flex-col items-start gap-1 wrap-anywhere">
+                  <ProjectRunLink project={project} />
+                  {project.description && <span>{project.description}</span>}
+                </CardDescription>
+              </div>
               <CardAction>
                 {project.repo ? <NewTestRing project={project} score={total} /> : total !== null && <ScoreRing score={total} />}
               </CardAction>
@@ -398,14 +424,134 @@ function ProjectCards({ projects, allowCreate = false }: { projects: Project[]; 
   );
 }
 
-function ProjectSections({ projects, examples, showRuns }: {
+function RunDetails({ entry, action }: { entry: HistoryEntry; action: ReturnType<typeof useReadiness> }) {
+  const { t } = useLanguage();
+  return (
+    <>
+      <ol className="list-decimal space-y-3 pb-4 pl-12 marker:text-muted-foreground empty:hidden">
+        {entry.tasks.map(({ kind, task }, index) => (
+          <li key={index}>
+            <div className="whitespace-pre-wrap wrap-anywhere">{task}</div>
+            <div className="text-xs text-muted-foreground">
+              {t(`test.${kind}`)}
+              {(kind === "performance" || !(entry.readiness?.actions || entry.readiness?.metrics.some((m) => m.actions))) && ` · ${t("test.savedOnly")}`}
+            </div>
+          </li>
+        ))}
+      </ol>
+      {entry.readiness && (
+        <div className="space-y-2 pb-4 pl-7">
+          <ReadinessInfo run={entry.readiness} />
+          {entry.readiness.suite && <SuiteResults run={entry.readiness} />}
+          <ReadinessBreakdown run={entry.readiness} />
+        </div>
+      )}
+      {entry.testId && entry.tasks.some((item) => item.kind === "codebase") && (
+        <div className="pb-4 pl-7">{action(entry.testId, entry.id)}</div>
+      )}
+    </>
+  );
+}
+
+function LatestRun({ entry }: { entry: DashboardRun }) {
+  const { t } = useLanguage();
+  const router = useRouter();
+  const { readiness: run, tasks } = entry;
+  const score = run.metrics.length ? overallScore(run.metrics) : null;
+  // Change the query too: a hash-only navigation would skip the server refresh.
+  const action = useReadiness(entry.projectId, (result) =>
+    router.replace(`/dashboard?latest=${result.id}#run-${result.id}`));
+  const details = useRef<HTMLDetailsElement>(null);
+  const storageKey = `trace:expanded-run:${entry.id}`;
+
+  // Remember only disclosure state in this tab, never the report itself.
+  useEffect(() => {
+    if (!details.current) return;
+    if (window.location.hash === `#run-${entry.id}`) details.current.open = true;
+    try {
+      if (sessionStorage.getItem(storageKey)) details.current.open = true;
+    } catch { /* Native disclosure still works with storage disabled. */ }
+  }, [entry.id, storageKey]);
+
+  return (
+    <li id={`run-${entry.id}`} className="scroll-mt-4">
+      <details className="group/test" ref={details} onToggle={(event) => {
+        if (event.target !== event.currentTarget) return;
+        try {
+          if (event.currentTarget.open) sessionStorage.setItem(storageKey, "1");
+          else sessionStorage.removeItem(storageKey);
+        } catch { /* Storage is optional. */ }
+      }}>
+        <summary className="flex min-h-12 cursor-pointer list-none items-center gap-3 px-4 py-3 hover:bg-accent focus-visible:outline-2 focus-visible:-outline-offset-2 [&::-webkit-details-marker]:hidden">
+          <ChevronRightIcon className="size-4 shrink-0 group-open/test:rotate-90" aria-hidden="true" />
+          <span className="flex min-w-0 flex-1 flex-col gap-1">
+            <span className="truncate font-medium">
+              {entry.label} <span className="text-muted-foreground">· {entry.name ?? (tasks.length === 1
+                ? tasks[0].task
+                : t(entry.testId ? "test.general" : "summary.readiness"))}</span>
+            </span>
+            <span className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
+              <time dateTime={entry.createdAt}>{runTime(entry.createdAt)}</time>
+              {run.branch && (
+                <span className="inline-flex min-w-0 items-center gap-1">
+                  <GitBranchIcon className="size-3.5 shrink-0" aria-hidden="true" />
+                  <span className="truncate">{run.branch}</span>
+                </span>
+              )}
+            </span>
+          </span>
+          <span className="flex shrink-0 flex-col items-end gap-1 font-medium tabular-nums">
+            {run.suite && <SuiteStatus passed={run.suite.passed} />}
+            {score !== null && (
+              <span className={scoreClass(score)}>
+                <span className="sr-only">{t("summary.readiness")}: </span>
+                {score}<span className="text-xs text-muted-foreground">/100</span>
+              </span>
+            )}
+          </span>
+        </summary>
+        <div className="px-4 pb-4 sm:pl-11">
+          <RunDetails entry={entry} action={action} />
+        </div>
+      </details>
+    </li>
+  );
+}
+
+function LatestRuns({ history }: { history: NonNullable<WorkspaceProps["latestRuns"]> }) {
+  const { t } = useLanguage();
+  const { entries, page, hasMore } = history;
+  return (
+    <section aria-labelledby="runs-title" className="flex flex-col gap-4">
+      <h2 id="runs-title" className="m-0! scroll-mt-4 text-lg">{t("run.latest")}</h2>
+      {entries.length > 0 || page > 1 ? (
+        <Card className="gap-0 py-0">
+          <ol className="divide-y">
+            {entries.map((entry) => <LatestRun key={entry.id} entry={entry} />)}
+          </ol>
+          {(hasMore || page > 1) && (
+            <div className="flex justify-between border-t px-4 py-3 text-sm">
+              {page > 1 && <Link href={`/dashboard?page=${page - 1}#runs-title`}>{t("history.newer")}</Link>}
+              {hasMore && <Link className="ml-auto" href={`/dashboard?page=${page + 1}#runs-title`}>{t("history.older")}</Link>}
+            </div>
+          )}
+        </Card>
+      ) : (
+        <p className="flex items-center gap-2 text-sm text-muted-foreground">
+          <ClockIcon className="size-4" aria-hidden="true" />
+          {t("projects.emptyDescription")}
+        </p>
+      )}
+    </section>
+  );
+}
+
+function ProjectSections({ projects, examples, latestRuns }: {
   projects: Project[];
   examples: Project[];
-  showRuns: boolean;
+  latestRuns?: WorkspaceProps["latestRuns"];
 }) {
   const { t } = useLanguage();
-  const runs = projects.filter((project) => project.run);
-  const runProjects = runs.length ? runs : examples;
 
   return (
     <div className="@container flex flex-col gap-10">
@@ -413,31 +559,21 @@ function ProjectSections({ projects, examples, showRuns }: {
         <h1 id="projects-title" className="m-0! text-lg">{t("nav.projects")}</h1>
         <ProjectCards projects={projects} allowCreate />
       </section>
+      {latestRuns && <LatestRuns history={latestRuns} />}
       {examples.length > 0 && (
         <section aria-labelledby="examples-title" className="flex flex-col gap-4">
           <h2 id="examples-title" className="m-0! text-lg">{t("projects.examples")}</h2>
           <ProjectCards projects={examples} />
         </section>
       )}
-      {showRuns && (
-        <section aria-labelledby="runs-title" className="flex flex-col gap-4">
-          <h2 id="runs-title" className="m-0! text-lg">
-            {t(runs.length === 0 && examples.length > 0 ? "run.examples" : "run.latest")}
-          </h2>
-          {runProjects.length ? (
-            <>
-              <div className="grid grid-cols-1 gap-3 @3xl:grid-cols-2">
-                <RunTrace projects={runProjects} />
-                <OpenTasks projects={runProjects} />
-              </div>
-              <IndexChart projects={runProjects} />
-            </>
-          ) : (
-            <p className="flex items-center gap-2 text-sm text-muted-foreground">
-              <ClockIcon className="size-4" aria-hidden="true" />
-              {t("projects.emptyDescription")}
-            </p>
-          )}
+      {latestRuns?.page === 1 && !latestRuns.entries.length && examples.length > 0 && (
+        <section aria-labelledby="example-runs-title" className="flex flex-col gap-4">
+          <h2 id="example-runs-title" className="m-0! text-lg">{t("run.examples")}</h2>
+          <div className="grid grid-cols-1 gap-3 @3xl:grid-cols-2">
+            <RunTrace projects={examples} />
+            <OpenTasks projects={examples} />
+          </div>
+          <IndexChart projects={examples} />
         </section>
       )}
     </div>
@@ -591,7 +727,7 @@ function ProjectDetail({ project, section }: { project: Project; section?: Proje
             <p>{project.description || t("projects.emptyDescription")}</p>
             {project.repo ? <p className="project-repo">{project.repo}</p> : null}
             {project.repo && <SuiteSetup key={project.id} projectId={project.id} repo={project.repo} />}
-            <RemoveProject id={project.id} label={project.label} repo={project.repo} />
+            <ProjectActions project={project} />
           </div>
           <div className="flex shrink-0 flex-col items-center gap-2">
             {project.repo ? <NewTestRing project={project} score={total} large /> : total !== null && <ScoreRing score={total} large />}
@@ -685,27 +821,7 @@ function ProjectDetail({ project, section }: { project: Project; section?: Proje
                       {test.readiness ? `${overallScore(test.readiness.metrics)}/100` : t("test.notRun")}
                     </span>
                   </summary>
-                  <ol className="list-decimal space-y-3 pb-4 pl-12 marker:text-muted-foreground empty:hidden">
-                    {test.tasks.map(({ kind, task }, index) => (
-                      <li key={index}>
-                        <div className="whitespace-pre-wrap wrap-anywhere">{task}</div>
-                        <div className="text-xs text-muted-foreground">
-                          {t(`test.${kind}`)}
-                          {(kind === "performance" || !(test.readiness?.actions || test.readiness?.metrics.some((m) => m.actions))) && ` · ${t("test.savedOnly")}`}
-                        </div>
-                      </li>
-                    ))}
-                  </ol>
-                  {test.readiness && (
-                    <div className="space-y-2 pb-4 pl-7">
-                      <ReadinessInfo run={test.readiness} />
-                      {test.readiness.suite && <SuiteResults run={test.readiness} />}
-                      <ReadinessBreakdown run={test.readiness} />
-                    </div>
-                  )}
-                  {test.testId && test.tasks.some((item) => item.kind === "codebase") && (
-                    <div className="pb-4 pl-7">{readinessAction(test.testId, test.id)}</div>
-                  )}
+                  <RunDetails entry={test} action={readinessAction} />
                 </details>
               </li>
             ))}
@@ -1112,6 +1228,7 @@ export default function DashboardShell({
   imports,
   removedExampleIds,
   recentRuns,
+  latestRuns,
   userName,
   sidebarOpen,
   github,
@@ -1212,7 +1329,7 @@ export default function DashboardShell({
             { icon: "folder", label: t("nav.projects") },
           ]}
         />
-        <ProjectSections projects={imports} examples={examples} showRuns={false} />
+        <ProjectSections projects={imports} examples={examples} />
       </>
     );
   } else if (view === "project") {
@@ -1240,7 +1357,7 @@ export default function DashboardShell({
     main = (
       <>
         <Breadcrumb items={[{ icon: "home", label: t("nav.home") }]} />
-        <ProjectSections projects={imports} examples={examples} showRuns />
+        <ProjectSections projects={imports} examples={examples} latestRuns={latestRuns} />
       </>
     );
   }

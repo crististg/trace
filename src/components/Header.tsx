@@ -1,6 +1,6 @@
 import { ArrowRight, Moon, Sun } from "lucide-react";
 import Link from "next/link";
-import { useEffect, useState } from "react";
+import { useState, useSyncExternalStore } from "react";
 import { flushSync } from "react-dom";
 import { authClient } from "@/lib/auth-client";
 
@@ -90,28 +90,26 @@ function growFromButton(origin: HTMLElement, next: ThemeName, update: () => void
   });
 }
 
-function ThemeToggle() {
+function subscribeToTheme(notify: () => void) {
+  const media = window.matchMedia("(prefers-color-scheme: dark)");
+  media.addEventListener("change", notify);
+  return () => media.removeEventListener("change", notify);
+}
+
+export function ThemeToggle() {
   const [theme, setTheme] = useState<ThemeName | null>(null);
-
-  useEffect(() => {
-    const stored = document.documentElement.dataset.theme;
-    if (stored === "light" || stored === "dark") {
-      setTheme(stored);
-      return;
-    }
-
-    const media = window.matchMedia("(prefers-color-scheme: dark)");
-    const apply = () => setTheme(media.matches ? "dark" : "light");
-    apply();
-    media.addEventListener("change", apply);
-    return () => media.removeEventListener("change", apply);
-  }, []);
+  // theme.js applies the stored preference or system theme before hydration.
+  const defaultDark = useSyncExternalStore(
+    subscribeToTheme,
+    () => document.documentElement.classList.contains("dark"),
+    () => false,
+  );
 
   function choose(next: ThemeName, origin: HTMLElement) {
     revealFrom(origin, next, () => applyTheme(next, setTheme));
   }
 
-  const isDark = theme === "dark";
+  const isDark = theme ? theme === "dark" : defaultDark;
 
   return (
     <button
@@ -132,9 +130,9 @@ export default function Header() {
   return (
     <header className="site-header relative z-10 px-4 pt-4 sm:px-8">
       <div className="mx-auto flex h-12 max-w-6xl items-center justify-between gap-4">
-        <a href="/" className="header-logo">
+        <Link href="/" className="header-logo">
           trace
-        </a>
+        </Link>
         <div className="header-actions">
           <ThemeToggle />
           <Link href={session ? "/dashboard" : "/sign-in"} className="header-cta">

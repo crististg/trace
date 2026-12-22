@@ -1,4 +1,5 @@
 import "@/styles/globals.css";
+import "@/styles/docs.css";
 import type { AppProps } from "next/app";
 import { useLayoutEffect } from "react";
 import { useRouter } from "next/router";
@@ -39,6 +40,7 @@ function useMatteGrid() {
 export default function App({ Component, pageProps }: AppProps) {
   const router = useRouter();
   const hideSiteChrome =
+    router.pathname.startsWith("/docs/") ||
     router.pathname === "/sign-in" ||
     router.pathname === "/sign-up" ||
     router.pathname === "/dashboard" ||

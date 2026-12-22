@@ -11,7 +11,7 @@ const maxEntries = 50_000;
 type FileInfo = { size: number; oid?: string };
 
 function safePath(path: string) {
-  return !/[\p{Cc}\\:\uFFFD]/u.test(path) &&
+  return !path.startsWith(".trace/reports/") && !/[\p{Cc}\\:\uFFFD]/u.test(path) &&
     path.split("/").every(part => part && part !== "." && part !== ".." && part.toLowerCase() !== ".git");
 }
 
@@ -54,7 +54,7 @@ async function committedFiles(root: string, ref: string) {
     if (!match) throw new Error("Could not resolve Git blob metadata");
     if (safePath(match[3])) entries.set(match[3], { size: Number(match[2]), oid: match[1] });
   }
-  return entries;
+  return { entries, revision: commit };
 }
 
 async function plainFiles(root: string) {
@@ -66,7 +66,7 @@ async function plainFiles(root: string) {
     for await (const entry of await opendir(join(root, dir))) {
       checkCount(++count);
       const path = dir ? `${dir}/${entry.name}` : entry.name;
-      if (!safePath(path)) continue;
+      if (path === ".trace/reports" || !safePath(path)) continue;
       if (entry.isFile()) paths.push(path);
       if (entry.isDirectory() && entry.name !== "node_modules") dirs.push(path);
     }
@@ -118,10 +118,13 @@ async function readWorkingFile(root: string, path: string, size: number) {
 }
 
 /** List working files, or pin both the manifest and its inputs to one Git commit. */
-export async function localSnapshot(root: string, ref?: string): Promise<Snapshot> {
+export async function localSnapshot(root: string, ref?: string): Promise<Snapshot & { revision?: string }> {
   const directory = await realpath(root);
-  const entries = ref === undefined ? await workingFiles(directory) : await committedFiles(directory, ref);
+  const { entries, revision } = ref === undefined
+    ? { entries: await workingFiles(directory), revision: undefined }
+    : await committedFiles(directory, ref);
   return {
+    revision,
     files: [...entries.keys()].sort().map(path => ({ path, size: entries.get(path)!.size })),
     async read({ path }) {
       const entry = entries.get(path);

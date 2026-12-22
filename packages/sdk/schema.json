@@ -17,6 +17,25 @@
           "assert": {
             "oneOf": [
               {
+                "type": "object", "additionalProperties": false, "required": ["kind", "prompt", "judge"],
+                "properties": {
+                  "kind": { "const": "scenario" },
+                  "prompt": { "type": "string", "maxLength": 2000, "pattern": "\\S" },
+                  "minScore": { "type": "integer", "minimum": 0, "maximum": 100, "default": 100 },
+                  "judge": {
+                    "type": "array", "minItems": 1, "maxItems": 10,
+                    "items": {
+                      "type": "object", "additionalProperties": false, "required": ["check", "contains"],
+                      "properties": {
+                        "check": { "type": "string", "maxLength": 120, "pattern": "\\S" },
+                        "contains": { "type": "string", "maxLength": 500, "pattern": "\\S" },
+                        "weight": { "type": "number", "exclusiveMinimum": 0, "maximum": 100, "default": 1 }
+                      }
+                    }
+                  }
+                }
+              },
+              {
                 "type": "object", "additionalProperties": false, "required": ["kind", "tool", "arguments", "expect"],
                 "properties": {
                   "kind": { "const": "mcp" },

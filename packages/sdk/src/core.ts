@@ -1,6 +1,8 @@
 import { IncompleteScanError, readText, scanReadiness, type Metric, type Snapshot } from "./readiness.js";
+import { evaluateScenario, parseScenario, type Agent, type Scenario } from "./scenarios.js";
 
 export { IncompleteScanError, scanReadiness, type Entry, type Metric, type Snapshot } from "./readiness.js";
+export { type Agent, type Scenario } from "./scenarios.js";
 export const evaluatorVersion = "0.1.0";
 export const signals = [
   "mcp.sdk", "mcp.tools", "mcp.schema", "sitemap.map", "sitemap.locations",
@@ -20,6 +22,7 @@ export type McpRunner = (checks: McpAssertion[]) => Promise<McpOutcome[]>;
 export class McpExecutionError extends Error {}
 
 export type Assertion =
+  | Scenario
   | McpAssertion
   | { kind: "fileExists"; path: string }
   | { kind: "contains"; path: string; text: string }
@@ -33,6 +36,9 @@ export type Suite = {
 export type TestResult = {
   id: string; name: string; passed: boolean;
   expected: string; observed: string; path?: string; line?: number;
+  score?: number;
+  attempts?: number[];
+  checks?: { check: string; passed: boolean }[];
 };
 export type SuiteReport = {
   passed: boolean; results: TestResult[]; metrics: Metric[]; inspected: number; skipped: number;
@@ -69,6 +75,12 @@ function parseAssertion(value: unknown, location: string): Assertion {
   object(value, location);
   const { kind, path, text, category, min, signal } = value;
   switch (kind) {
+    case "scenario":
+      try {
+        return parseScenario(value);
+      } catch (error) {
+        throw new InvalidSuiteError(`${location}: ${error instanceof Error ? error.message : "Invalid scenario"}`);
+      }
     case "mcp": {
       keys(value, ["kind", "tool", "arguments", "expect"], location);
       const { tool, arguments: args, expect } = value;
@@ -145,24 +157,52 @@ export function defineSuite(suite: Suite): Suite {
   return validateSuite(suite);
 }
 
-export async function readSuite(snapshot: Snapshot): Promise<Suite> {
+export async function readSuite(snapshot: Snapshot, filename = "trace.json"): Promise<Suite> {
   if (snapshot.truncated) throw new IncompleteScanError("Repository tree is incomplete");
-  const file = snapshot.files.find(({ path }) => path === "trace.json");
-  check(file, "Missing trace.json at repository root. Run `trace init` to create one and commit it before using --ref.");
+  check(/^trace(?:\.[\w-]{1,64})?\.json$/.test(filename), "Use a root-level trace.json or trace.<name>.json suite");
+  const file = snapshot.files.find(({ path }) => path === filename);
+  check(file, filename === "trace.json" ? "Missing trace.json at repository root. Run `trace init` to create one and commit it before using --ref."
+    : `Missing ${filename} at repository root.`);
   const text = await readText(snapshot, file, suiteLimit);
   try {
     return validateSuite(JSON.parse(text));
   } catch (error) {
     if (error instanceof SyntaxError) {
       const location = error.message.match(/line \d+ column \d+/)?.[0];
-      throw new InvalidSuiteError(`Invalid JSON in trace.json${location ? ` at ${location}` : ""}. Check quotes, commas and brackets.`);
+      throw new InvalidSuiteError(`Invalid JSON in ${filename}${location ? ` at ${location}` : ""}. Check quotes, commas and brackets.`);
     }
     throw error;
   }
 }
 
-export async function runSuite(suite: Suite, snapshot: Snapshot, runMcp?: McpRunner): Promise<SuiteReport> {
-  const { tests } = validateSuite(suite);
+/** Filter by stable IDs only after validating the entire suite. Never silently drop unknown IDs. */
+export function selectTests(suite: Suite, ids?: readonly string[]): Suite {
+  const validated = validateSuite(suite);
+  if (ids === undefined) return validated;
+  const requested = new Set(ids);
+  check(requested.size > 0, "No tests selected");
+  const tests = validated.tests.filter(test => requested.has(test.id));
+  const unknown = [...requested].filter(id => !tests.some(test => test.id === id));
+  check(!unknown.length, `Unknown test ID: ${unknown.join(", ")}. Run \`trace validate --json\` to list IDs.`);
+  return { ...validated, tests };
+}
+
+export type ExecutionOptions = {
+  mcp?: McpRunner;
+  agent?: Agent;
+  /** Number of independent agent answers per prompt. Static and MCP checks always run once. */
+  runs?: 1 | 3 | 5;
+  scenarios?: readonly string[];
+};
+
+export async function runSuite(suite: Suite, snapshot: Snapshot, options: McpRunner | ExecutionOptions = {}): Promise<SuiteReport> {
+  // Keep the original third-argument MCP callback compatible.
+  const { mcp: runMcp, agent, runs = 1, scenarios } = typeof options === "function" ? { mcp: options } : options;
+  const { tests } = selectTests(suite, scenarios);
+  const prompts = tests.filter(test => test.assert.kind === "scenario");
+  check([1, 3, 5].includes(runs), "Use 1, 3 or 5 runs");
+  check(runs === 1 || prompts.length, "Repeated runs require a prompt scenario");
+  check(!prompts.length || typeof agent === "function", "Prompt scenarios need an explicit agent. Review the prompts before choosing --agent.");
   const checks = tests.flatMap(({ assert }) => assert.kind === "mcp" ? [assert] : []);
   if (checks.length && !runMcp) throw new McpExecutionError("Live MCP checks require explicit tool approval");
   const files = new Map(snapshot.files.map((file) => [file.path, file]));
@@ -194,7 +234,10 @@ export async function runSuite(suite: Suite, snapshot: Snapshot, runMcp?: McpRun
   let next = 0;
   const results: TestResult[] = [];
   for (const { id, name, assert } of tests) {
-    if (assert.kind === "mcp") {
+    if (assert.kind === "scenario") {
+      const result = await evaluateScenario(id, assert, agent!, runs);
+      results.push({ id, name, ...result });
+    } else if (assert.kind === "mcp") {
       const outcome = outcomes[next++];
       const target = "textContains" in assert.expect ? "text contains the expected literal"
         : `structured field ${JSON.stringify(assert.expect.path)} equals the expected value`;

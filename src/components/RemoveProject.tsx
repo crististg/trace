@@ -1,16 +1,22 @@
-import { useEffect, useId, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState, type RefObject } from "react";
 import { useRouter } from "next/router";
-import { CheckIcon, CopyIcon, Trash2Icon } from "lucide-react";
+import { CheckIcon, CopyIcon } from "lucide-react";
 import { queueProjectDeletedToast } from "@/components/ProjectDeletedToast";
 import { Button } from "@/components/ui/button";
-import { Dialog, DialogClose, DialogContent, DialogDescription, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
+import { Dialog, DialogClose, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { useLanguage } from "@/lib/language";
 
-export default function RemoveProject({ id, label, repo }: { id: string; label: string; repo?: string }) {
+export default function RemoveProject({ id, label, repo, open, onClose, trigger }: {
+  id: string;
+  label: string;
+  repo?: string;
+  open: boolean;
+  onClose: () => void;
+  trigger: RefObject<HTMLButtonElement | null>;
+}) {
   const { t } = useLanguage();
   const router = useRouter();
-  const [open, setOpen] = useState(false);
   const [name, setName] = useState("");
   const [pending, setPending] = useState(false);
   const [failed, setFailed] = useState(false);
@@ -64,26 +70,26 @@ export default function RemoveProject({ id, label, repo }: { id: string; label: 
   return (
     <Dialog
       open={open}
-      onOpenChange={(next) => {
-        if (pending) return;
-        if (next) {
+      onOpenChange={(next) => { if (!pending && !next) onClose(); }}
+      onOpenChangeComplete={(next) => {
+        if (!next) {
           setName("");
           setFailed(false);
           setCopyStatus("idle");
         }
-        setOpen(next);
       }}
     >
-      <DialogTrigger render={<Button variant="outline" size="sm" className="mt-4" />}>
-        <Trash2Icon aria-hidden="true" />
-        {t("project.remove")}
-      </DialogTrigger>
       <DialogContent
+        finalFocus={trigger}
+        initialFocus={inputRef}
         showCloseButton={false}
         className="top-1/2 max-h-[90dvh] max-w-md -translate-y-1/2 overflow-y-auto overscroll-contain rounded-[var(--radius-surface)] p-5 motion-reduce:transition-none"
       >
-        <DialogTitle className="wrap-anywhere">{t("project.removeTitle", repo ?? label)}</DialogTitle>
-        <DialogDescription>{t(repo ? "project.removeNote" : "project.removeExampleNote")}</DialogDescription>
+        <DialogTitle className="wrap-anywhere">{t("project.removeTitle", label)}</DialogTitle>
+        <DialogDescription className="wrap-anywhere">
+          {t(repo ? "project.removeNote" : "project.removeExampleNote")}
+          {repo && <span className="mt-2 block font-medium">{repo}</span>}
+        </DialogDescription>
         <form className="flex flex-col gap-4" onSubmit={(event) => { event.preventDefault(); void remove(); }}>
           <div className="flex flex-col gap-2 text-sm">
             <div>
@@ -135,7 +141,7 @@ export default function RemoveProject({ id, label, repo }: { id: string; label: 
             <DialogClose render={<Button type="button" variant="outline" disabled={pending} />}>
               {t("project.cancel")}
             </DialogClose>
-            <Button type="submit" disabled={!canRemove} className="bg-red-700 text-white hover:bg-red-800">
+            <Button type="submit" disabled={!canRemove} className="bg-destructive text-background hover:bg-destructive/90">
               {t(pending ? "project.removing" : "project.remove")}
             </Button>
           </div>

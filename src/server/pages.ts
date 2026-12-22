@@ -1,4 +1,4 @@
-import type { GetServerSideProps } from "next";
+import type { GetServerSideProps, GetServerSidePropsContext } from "next";
 import { fromNodeHeaders } from "better-auth/node";
 import type { ReadinessRun } from "@/lib/readiness";
 import type { TestTask } from "@/lib/test-tasks";
@@ -13,7 +13,13 @@ export type HistoryEntry = {
   tasks: TestTask[];
   readiness: ReadinessRun | null;
 };
-export type ProjectHistory = { entries: HistoryEntry[]; page: number; hasMore: boolean };
+type HistoryPage<T> = { entries: T[]; page: number; hasMore: boolean };
+export type ProjectHistory = HistoryPage<HistoryEntry>;
+export type DashboardRun = HistoryEntry & {
+  projectId: string;
+  label: string;
+  readiness: ReadinessRun;
+};
 type RecentRun = { id: string; projectId: string; label: string; name: string | null; createdAt: string };
 export type WorkspaceProps = {
   userName: string;
@@ -21,6 +27,7 @@ export type WorkspaceProps = {
   removedExampleIds: string[];
   imports: { id: string; label: string; description: string; repo: string; runCount: number; history?: ProjectHistory; readiness: ReadinessRun | null }[];
   recentRuns: RecentRun[];
+  latestRuns?: HistoryPage<DashboardRun>;
   github: { enabled: boolean; accountId: string | null; canDisconnect: boolean };
 };
 
@@ -31,13 +38,39 @@ export const signInProps: GetServerSideProps<SignInProps> = async ({ req, res })
   return { props: { providers } };
 };
 
-export const workspaceProps: GetServerSideProps<WorkspaceProps> = async ({ req, res, params, query }) => {
+function pageNumber(value: string | string[] | undefined) {
+  return typeof value === "string" && /^[1-9]\d{0,5}$/.test(value) ? Number(value) : 1;
+}
+
+// Load the full reports only for the visible dashboard page. The sidebar stays
+// on the eight newest runs regardless of which page the user is reading.
+async function dashboardHistory(userId: string, page: number): Promise<HistoryPage<DashboardRun>> {
+  const size = 3;
+  const { rows } = await database().query<DashboardRun>(
+    `SELECT r.id, r.test_id AS "testId", p.id AS "projectId", p.label, to_json(r.created_at) AS "createdAt",
+            CASE WHEN r.report ? 'suite' THEN 'trace.json' ELSE t.name END AS name,
+            jsonb_build_object('repository', p.repo) || r.report ||
+              jsonb_build_object('id', r.id, 'createdAt', r.created_at, 'testId', r.test_id) AS readiness,
+            COALESCE((SELECT jsonb_agg(jsonb_build_object('kind', kind, 'task', task) ORDER BY position)
+                      FROM project_test_task WHERE test_id = t.id), '[]') AS tasks
+     FROM project_readiness_run r JOIN project p ON p.id = r.project_id
+     LEFT JOIN project_test t ON t.id = r.test_id AND t.project_id = p.id
+     WHERE p.user_id = $1 ORDER BY r.created_at DESC, r.id DESC LIMIT $2 OFFSET $3`,
+    [userId, size + 1, (page - 1) * size],
+  );
+  return { entries: rows.slice(0, size), page, hasMore: rows.length > size };
+}
+
+export const workspaceProps: GetServerSideProps<WorkspaceProps> = (context) => loadWorkspace(context, false);
+export const dashboardProps: GetServerSideProps<WorkspaceProps> = (context) => loadWorkspace(context, true);
+
+async function loadWorkspace({ req, res, params, query }: GetServerSidePropsContext, home: boolean) {
   res.setHeader("Cache-Control", "private, no-store");
   const headers = fromNodeHeaders(req.headers);
   const session = await auth().api.getSession({ headers });
-  if (!session) return { redirect: { destination: "/sign-in", permanent: false } };
+  if (!session) return { redirect: { destination: "/sign-in", permanent: false as const } };
 
-  const [projects, removedExamples, accounts, recent] = await Promise.all([
+  const [projects, removedExamples, accounts, recent, latestRuns] = await Promise.all([
     database().query<WorkspaceProps["imports"][number]>(
       `SELECT p.id, label, description, repo,
               (SELECT count(*)::int FROM project_readiness_run WHERE project_id = p.id) AS "runCount",
@@ -61,11 +94,12 @@ export const workspaceProps: GetServerSideProps<WorkspaceProps> = async ({ req, 
        WHERE p.user_id = $1 ORDER BY r.created_at DESC, r.id DESC LIMIT 8`,
       [session.user.id],
     ),
+    home ? dashboardHistory(session.user.id, pageNumber(query?.page)) : undefined,
   ]);
   const selected = projects.rows.find((project) => project.id === params?.id);
   if (selected) {
     const size = 10;
-    let page = typeof query?.page === "string" && /^[1-9]\d{0,5}$/.test(query.page) ? Number(query.page) : 1;
+    let page = pageNumber(query?.page);
     // Keep old saved-but-unrun tests accessible without duplicating tests that have runs.
     const events = `
       SELECT id, test_id, created_at, true AS ran FROM project_readiness_run WHERE project_id = $1
@@ -106,6 +140,7 @@ export const workspaceProps: GetServerSideProps<WorkspaceProps> = async ({ req, 
       removedExampleIds: removedExamples.rows.map((row) => row.project_id),
       imports: projects.rows,
       recentRuns: recent.rows,
+      ...(latestRuns && { latestRuns }),
       github: {
         enabled: providers.github,
         accountId: github?.id ?? null,
@@ -113,4 +148,4 @@ export const workspaceProps: GetServerSideProps<WorkspaceProps> = async ({ req, 
       },
     },
   };
-};
+}

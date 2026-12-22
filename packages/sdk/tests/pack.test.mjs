@@ -27,14 +27,26 @@ test("packed SDK works in a clean consumer without app dependencies", async (t) 
   run(cli, "validate");
   await writeFile(join(cwd, "AGENTS.md"), "Run npm test");
   assert.equal(JSON.parse(run(cli, "test", "--json")).passed, true);
+  const saved = JSON.parse(run(cli, "run", "--json"));
+  assert.deepEqual(JSON.parse(run(cli, "reports", "latest", "--json")), saved);
+  run(cli, "baseline", "set");
+  assert.deepEqual(JSON.parse(run(cli, "run", "--compare-baseline", "--json")).comparison,
+    { regressions: [], improvements: [] });
+  const example = run(cli, "docs").split("## Prompt scenarios")[1].match(/```json\n([^`]+)\n```/)[1];
+  await writeFile(join(cwd, "trace.prompts.json"), example);
+  run(cli, "validate", "--suite", "trace.prompts.json");
   await writeFile(join(cwd, "consumer.ts"), `
-    import { defineSuite, localSnapshot, run, runSuite } from "agentexperience";
+    import { defineSuite, localSnapshot, run, runSuite, type Agent, loadReport } from "agentexperience";
     if (!(await run()).passed) throw Error("default suite failed");
     const suite = defineSuite({version: 1, tests: [
       {id: "guide", name: "Guide", assert: {kind: "fileExists", path: "AGENTS.md"}}
     ]});
     if (!(await runSuite(suite, await localSnapshot("."))).passed) throw Error("failed");
     if (!(await run({ suite })).passed) throw Error("inline suite failed");
+    const agent: Agent = async ({ attempt }) => attempt === 2 ? "unsure" : "npm ci then npm test";
+    const answers = await run({ suite: "trace.prompts.json", agent, runs: 3 });
+    if (!answers.passed || answers.results[0].score !== 100) throw Error("scenario failed");
+    if (!(await loadReport(".")).passed) throw Error("saved report failed");
   `);
   run(process.execPath, fileURLToPath(import.meta.resolve("typescript/bin/tsc")),
     "--module", "nodenext", "--strict", "consumer.ts");
