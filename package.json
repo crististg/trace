@@ -8,6 +8,8 @@
     "prepare": "npm run build:sdk",
     "prebuild": "npm run build:sdk",
     "predev": "npm run build:sdk",
+    "test": "npm run build:sdk && jest --ci --coverage",
+    "test:watch": "jest --watch",
     "test:sdk": "npm run build:sdk && node --import tsx --test packages/sdk/tests/*.test.mjs tests/ci-identity.test.mjs tests/sdk-mcp.test.mjs",
     "dev": "next dev",
     "db:local": "node scripts/local-db.mjs",
@@ -44,13 +46,18 @@
   },
   "devDependencies": {
     "@tailwindcss/turbopack": "4.3.3",
+    "@types/jest": "^30.0.0",
     "@types/node": "^20",
     "@types/pg": "^8.23.1",
     "@types/react": "^19",
     "@types/react-dom": "^19",
     "eslint": "^9",
     "eslint-config-next": "16.4.6",
+    "jest": "^30.5.2",
+    "jest-environment-jsdom": "^30.5.2",
+    "jest-environment-node": "^30.5.2",
     "tailwindcss": "4.3.3",
+    "ts-node": "^10.9.2",
     "tsx": "^4.23.16",
     "typescript": "^5"
   }
