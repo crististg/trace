@@ -2,7 +2,7 @@ import { fromNodeHeaders } from "better-auth/node";
 import type { NextApiRequest, NextApiResponse } from "next";
 import { auth, database } from "./auth";
 
-// Suggestions and action reviews share one atomic paid-request budget.
+// Suggestions, action reviews, MCP discovery and agent decisions share one hourly budget.
 export async function reserveModelRequest(userId: string) {
   const quota = await database().query(
     `INSERT INTO suggestion_usage AS usage (user_id) VALUES ($1)

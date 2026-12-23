@@ -20,6 +20,10 @@ try {
       created_at timestamptz NOT NULL DEFAULT now(),
       UNIQUE (user_id, github_repo_id)
     );
+    ALTER TABLE project ADD COLUMN IF NOT EXISTS customized boolean NOT NULL DEFAULT false;
+    ALTER TABLE project ADD COLUMN IF NOT EXISTS undo_until timestamptz(3);
+    CREATE INDEX IF NOT EXISTS project_pending_deletion ON project (undo_until) WHERE undo_until IS NOT NULL;
+    CREATE OR REPLACE VIEW active_project AS SELECT * FROM project WHERE undo_until IS NULL;
     -- Old rows represent individual tasks. Keep their IDs when adding the parent test.
     DO $$
     BEGIN
@@ -142,6 +146,15 @@ try {
     CREATE TABLE IF NOT EXISTS removed_example_project (
       user_id text NOT NULL REFERENCES "user"(id) ON DELETE CASCADE,
       project_id text NOT NULL,
+      PRIMARY KEY (user_id, project_id)
+    );
+    ALTER TABLE removed_example_project ADD COLUMN IF NOT EXISTS undo_until timestamptz(3);
+    CREATE INDEX IF NOT EXISTS example_pending_deletion ON removed_example_project (undo_until) WHERE undo_until IS NOT NULL;
+    CREATE TABLE IF NOT EXISTS example_project_edit (
+      user_id text NOT NULL REFERENCES "user"(id) ON DELETE CASCADE,
+      project_id text NOT NULL,
+      label text NOT NULL,
+      description text NOT NULL,
       PRIMARY KEY (user_id, project_id)
     );
   `);

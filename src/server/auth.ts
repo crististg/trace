@@ -1,6 +1,8 @@
 import { betterAuth } from "better-auth";
 import { getOAuthState } from "better-auth/api";
+import { lastLoginMethod } from "better-auth/plugins";
 import { Pool } from "pg";
+import { loginMethodCookie } from "../lib/cookie-consent";
 
 const day = 24 * 60 * 60;
 const shared = globalThis as typeof globalThis & { tracePool?: Pool };
@@ -34,6 +36,17 @@ function createAuth() {
     secret,
     database: database(),
     emailAndPassword: { enabled: true },
+    plugins: [
+      lastLoginMethod({
+        cookieName: loginMethodCookie,
+        maxAge: 30 * day,
+        async beforeStoreCookie(ctx, method) {
+          return method === "email"
+            ? ctx.request?.headers.get("x-trace-remember-method") === "1"
+            : (await getOAuthState())?.rememberMethod === true;
+        },
+      }),
+    ],
     session: { expiresIn: day, disableSessionRefresh: true },
     databaseHooks: {
       user: {

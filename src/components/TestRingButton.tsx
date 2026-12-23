@@ -2,6 +2,7 @@ import { useEffect, useId, useRef, useState, type CSSProperties, type RefObject 
 import { PlusIcon } from "lucide-react";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useLanguage } from "@/lib/language";
+import { metalFlow } from "@/lib/metal";
 import { scoreTone } from "@/lib/scores";
 
 const holdMs = 1000;
@@ -31,9 +32,54 @@ function Sweep({ score, clip }: { score?: number; clip: string }) {
   );
 }
 
-function RingGraphic({ score, interactive }: { score: number | null; interactive?: boolean }) {
+function ChargeMetal({ maskId, holding }: { maskId: string; holding: boolean }) {
+  const canvas = useRef<HTMLCanvasElement>(null);
+
+  useEffect(() => {
+    const surface = canvas.current;
+    if (!holding || !surface || !window.matchMedia("(prefers-reduced-motion: no-preference) and (forced-colors: none)").matches) return;
+
+    let cancelled = false;
+    let dispose: (() => void) | undefined;
+    // The CSS reflection is immediate, even on the first hold or without WebGL.
+    void import("metal-fx").then(({ createInstance, destroyInstance, isMetalFxSupported, PRESETS, setSharedPresetMode }) => {
+      if (cancelled || !isMetalFxSupported()) return;
+      setSharedPresetMode({ ...PRESETS.chromatic.modes.dark, ...metalFlow });
+      const sheet = createInstance({
+        hostCanvas: surface,
+        cssWidth: surface.clientWidth,
+        cssHeight: surface.clientHeight,
+        kind: "pill",
+        cornerRadius: 0,
+        shaderScale: 1.2,
+        mask: (ctx, width, height) => ctx.fillRect(0, 0, width, height),
+      });
+      dispose = () => destroyInstance(sheet);
+    }).catch(() => {
+      // Leave the fallback in place if the shader cannot initialize.
+    });
+    return () => {
+      cancelled = true;
+      dispose?.();
+    };
+  }, [holding]);
+
+  return (
+    <canvas
+      ref={canvas}
+      aria-hidden="true"
+      className="test-metal"
+      width="1"
+      height="1"
+      style={{ maskImage: `url(#${maskId})` }}
+    />
+  );
+}
+
+function RingGraphic({ score, holding }: { score: number | null; holding?: boolean }) {
   const { t } = useLanguage();
   const clip = useId();
+  const interactive = holding !== undefined;
   return (
     <>
       <svg viewBox="0 0 64 64" aria-hidden="true">
@@ -43,9 +89,13 @@ function RingGraphic({ score, interactive }: { score: number | null; interactive
             <defs>
               <clipPath id={`${clip}-right`}><rect x="32" width="32" height="64" /></clipPath>
               <clipPath id={`${clip}-left`}><rect width="32" height="64" /></clipPath>
+              <mask id={`${clip}-charge`} maskContentUnits="objectBoundingBox" style={{ maskType: "alpha" }}>
+                <g transform={`scale(${1 / 64})`}>
+                  <Sweep clip={clip} />
+                </g>
+              </mask>
             </defs>
             {score !== null && <Sweep clip={clip} score={score} />}
-            <Sweep clip={clip} />
           </>
         ) : score !== null && (
           <circle
@@ -55,6 +105,7 @@ function RingGraphic({ score, interactive }: { score: number | null; interactive
           />
         )}
       </svg>
+      {interactive && <ChargeMetal maskId={`${clip}-charge`} holding={holding} />}
       {score === null ? (
         <span><PlusIcon aria-hidden="true" strokeWidth={1.75} />{t("test.new")}</span>
       ) : <span className="score-ring-number">{score}</span>}
@@ -108,7 +159,7 @@ export default function TestRingButton({ score, large, label, trigger, open, onC
 
   useEffect(() => {
     if (!hint) return;
-    const timer = window.setTimeout(() => setHint(false), 1600);
+    const timer = window.setTimeout(() => setHint(false), 1000);
     return () => window.clearTimeout(timer);
   }, [hint]);
 
@@ -163,7 +214,7 @@ export default function TestRingButton({ score, large, label, trigger, open, onC
           }
         }}
       >
-        <RingGraphic score={score} interactive />
+        <RingGraphic score={score} holding={holding} />
       </TooltipTrigger>
       <TooltipContent>{t("test.holdHelp")}</TooltipContent>
     </Tooltip>

@@ -1,3 +1,4 @@
+import type { PerformanceReport } from "./performance";
 import type { TestResult } from "agentexperience/core";
 
 export const readinessCategories = ["mcp", "sitemap", "instructions"] as const;
@@ -38,6 +39,7 @@ export type ReadinessReport = {
     workflowUrl?: string;
     defaultBranch: boolean;
   };
+  performance?: PerformanceReport;
   // Earlier reports stored one uncategorized finding per action.
   actions?: ActionFinding[];
 };

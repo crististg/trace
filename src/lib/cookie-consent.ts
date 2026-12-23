@@ -1,5 +1,6 @@
 const storageKey = "trace-cookie-consent";
 const sidebarCookie = "sidebar_state";
+export const loginMethodCookie = "trace_last_login_method";
 const week = 60 * 60 * 24 * 7;
 
 type Choice = "accepted" | "rejected";
@@ -32,9 +33,9 @@ export function subscribeCookieChoice(notify: () => void) {
   };
 }
 
-function writeSidebarCookie(value: boolean | null) {
+function writeCookie(name: string, value: boolean | null) {
   try {
-    document.cookie = `${sidebarCookie}=${value ?? ""}; Path=/; Max-Age=${value === null ? 0 : week}; SameSite=Lax`;
+    document.cookie = `${name}=${value ?? ""}; Path=/; Max-Age=${value === null ? 0 : week}; SameSite=Lax`;
   } catch {
     // Blocking cookies must not prevent saving consent or toggling the sidebar.
   }
@@ -48,10 +49,13 @@ export function saveCookieChoice(choice: Choice) {
     // Storage may be blocked. Keep the decision for the current page.
     temporaryChoice = choice;
   }
-  if (choice === "rejected") writeSidebarCookie(null);
+  if (choice === "rejected") {
+    writeCookie(sidebarCookie, null);
+    writeCookie(loginMethodCookie, null);
+  }
   window.dispatchEvent(new Event(storageKey));
 }
 
 export function rememberSidebar(open: boolean) {
-  if (readCookieChoice() === "accepted") writeSidebarCookie(open);
+  if (readCookieChoice() === "accepted") writeCookie(sidebarCookie, open);
 }

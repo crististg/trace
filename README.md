@@ -39,9 +39,9 @@ Each run checks the default branch for nine static signals:
 - **Sitemap:** XML or a generator, URL entries, and a sitemap reference in robots rules.
 - **Agent instructions:** a nonempty `AGENTS.md`, a nonempty `llms.txt`, `llm.txt`, `agents.txt` or `bots.txt`, and examples or links in those files.
 
-Each category shows the percentage of its three signals detected. The readiness ring averages the three scores. Expand a category in **Analysis** to see matching paths. **Issues** lists areas with missing signals. These checks do not establish feature coverage or live behavior. **Check nine signals** on a saved test runs the same checks without sending tasks or code to a model.
+Each category shows the percentage of its three signals detected. The readiness ring averages the three scores. Expand a category in **Analysis** or **History** to see what matched, what to check next and a GitHub link to the first matching line in the scanned commit. Older runs without a saved commit link to the current branch, which may have changed. **Issues** lists areas with missing signals. These checks do not establish feature coverage or live behavior. **Check nine signals** on a saved test runs the same checks without sending tasks or code to a model.
 
-TRACE reads the Git tree and up to 16 candidate files (128 KiB each) by blob ID. It skips symlinks and common dependency, build and test directories. Unrecognized layouts or skipped files can result in missed signals. A truncated tree or failed read does not replace the previous result. PostgreSQL stores the branch, tree SHA, timestamp, counts and findings, not file bodies. No repository code runs.
+TRACE reads the Git tree and up to 16 candidate files (128 KiB each) by blob ID. It skips symlinks and common dependency, build and test directories. Unrecognized layouts or skipped files can result in missed signals. A truncated tree or failed read does not replace the previous result. PostgreSQL stores the repository, branch, commit and tree SHAs, timestamp, counts and findings with source locations, not file bodies. No repository code runs.
 
 ### TRACE SDK: run a repository suite
 
@@ -109,15 +109,25 @@ Expand **MCP tool coverage**, **Sitemap** or **Agent instructions** in the test 
 
 TRACE validates task order, categories and excerpt references. Citations identify the supplied excerpts, not proof that a conclusion is correct. AI findings do not change the nine-signal score. Neither mode runs Agent performance tasks. Failed analysis leaves the previous report in place.
 
+### Run agent performance tasks with MCP
+
+On an imported project, open **New test → Agent performance**. Enter a task, enable **Run agent tasks with MCP**, paste a public HTTPS Streamable HTTP endpoint and optionally a short-lived, least-privilege bearer token. Choose **Load tools**, review the list and select only the tools needed. **Create and run test** runs the repository checks first, then the agent. A model key (below) and GitHub access are required. You can also expand an existing test in **History** to run its saved performance tasks with a fresh selection.
+
+Use an authorized sandbox. Tools can change real data and retries can repeat effects. TRACE skips tools marked destructive or requiring asynchronous MCP tasks, but server annotations are not a safety guarantee. OpenRouter or Groq may receive tasks, selected tool definitions, arguments and excerpts of tool results. TRACE stores the host, tasks, outcomes, tool names and timings in the run report, not the endpoint path, bearer token, arguments or raw responses. Do not put credentials in task text.
+
+The client supports JSON and event-stream responses over Streamable HTTP. It does not launch processes, implement legacy HTTP+SSE or negotiate interactive OAuth. Redirects and private addresses are blocked. For local development only, set `TRACE_LOCAL_MCP_URL` to one exact loopback URL such as `http://127.0.0.1:4000/mcp` and restart Next.js. All users of that development instance can target that endpoint.
+
+The agent has 50 seconds across the run and up to four tool calls per task. Choose at most 16 tools with a combined schema and description budget of 48,000 characters. If definitions change, reload the list. **History** shows each tool call; **Analysis → Task completion** shows the latest live result, independent of readiness. Completion is the agent’s judgment after a successful tool result, not independent verification of the application state.
+
 ### Test suggestions
 
-In **New test**, up to three proposed codebase tasks appear as editable fields. Choose **Enter tasks manually** to skip waiting; manual entry also works if suggestions are unavailable. Optionally name the test and add up to ten tasks per tab. Agent performance covers product workflows; Codebase analysis covers checks such as MCP coverage and navigation. One submission groups all nonempty tasks from both tabs in order. Unless you select **Analyze actions with AI**, only the nine repository checks run and the custom task text is saved for later.
+In **New test**, up to three proposed codebase tasks appear as editable fields. Choose **Enter tasks manually** to skip waiting; manual entry also works if suggestions are unavailable. Optionally name the test and add up to ten tasks per tab. Agent performance covers product workflows; Codebase analysis covers checks such as MCP coverage and navigation. One submission groups all nonempty tasks from both tabs in order. Without AI analysis or MCP execution, only the nine repository checks run and the custom task text is saved for later.
 
 To enable **Suggest with AI**, set one or both server-only keys in `.env.local` and restart Next.js. Give the GitHub App **Contents: Read-only** access to the selected repository and approve any updated installation permissions.
 
 - `OPENROUTER_API_KEY` is tried first. `OPENROUTER_MODEL` defaults to `openai/gpt-4.1-mini`.
 - `GROQ_API_KEY` enables Groq when OpenRouter is unconfigured, fails, times out or returns invalid suggestions. `GROQ_MODEL` defaults to `openai/gpt-oss-20b`. A valid empty list does not trigger a second request.
 
-Model overrides must support strict JSON schema responses. Requesting suggestions reads the default branch's file tree and a root `README.md` up to 64 KiB. Up to 120 selected file paths and 24 README headings are sent to the providers attempted, which may include both OpenRouter and Groq. These may contain private project information. Source file bodies, credentials and manual drafts are not included in the suggestion prompt. Each provider may charge for its attempt. Suggestions and AI action analyses share a limit of 20 requests per user per hour, counting once per click. Selecting a suggestion edits the draft without starting a run.
+Model overrides must support strict JSON schema responses. Requesting suggestions reads the default branch's file tree and a root `README.md` up to 64 KiB. Up to 120 selected file paths and 24 README headings are sent to the providers attempted, which may include both OpenRouter and Groq. These may contain private project information. Source file bodies, credentials and manual drafts are not included in the suggestion prompt. Each provider may charge for its attempt. Suggestions, AI action analyses, MCP tool discovery and each agent decision share a limit of 20 requests per user per hour. Selecting a suggestion edits the draft without starting a run.
 
-`npm run test:auth` uses the migrated local database and simulated provider responses. It exercises sign-in, linking, imports, test creation, readiness runs, suggestions, isolation between users, and unlinking, and removes its temporary accounts. Live consent requires the provider registrations above.
+`npm run test:auth` uses the migrated local database, a loopback MCP fixture and simulated provider responses. It exercises sign-in, linking, imports, test creation, readiness runs, MCP discovery and execution, suggestions, isolation between users, and unlinking, and removes its temporary accounts. Live consent requires the provider registrations above.

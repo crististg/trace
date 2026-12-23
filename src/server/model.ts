@@ -27,16 +27,18 @@ export async function requestJson<T>(providers: Providers, request: {
   data: object;
   schema: object;
   maxTokens: number;
+  signal?: AbortSignal;
   parse: (value: unknown) => T;
 }): Promise<T> {
-  // Reserve 15s for GitHub and at most 35s for provider attempts on a 60s route.
   for (const provider of providers) {
+    request.signal?.throwIfAborted();
     try {
+      const timeout = AbortSignal.timeout(provider.timeout);
       const response = await fetch(provider.url, {
         method: "POST",
         headers: { Authorization: `Bearer ${provider.key}`, "Content-Type": "application/json" },
         redirect: "error",
-        signal: AbortSignal.timeout(provider.timeout),
+        signal: request.signal ? AbortSignal.any([request.signal, timeout]) : timeout,
         cache: "no-store",
         body: JSON.stringify({
           model: provider.model,

@@ -24,7 +24,7 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
   const { rows: [project] } = await db.query<{
     github_repo_id: string; enabled: boolean | null; workflow: string | null; branches: string[] | null;
   }>(
-    `SELECT p.github_repo_id, c.enabled, c.workflow, c.branches FROM project p
+    `SELECT p.github_repo_id, c.enabled, c.workflow, c.branches FROM active_project p
      LEFT JOIN project_ci c ON c.project_id = p.id WHERE p.id = $1 AND p.user_id = $2`, [id, userId]);
   if (!project) return res.status(404).end();
   if (action === "settings") {
@@ -41,7 +41,7 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
     }
     const config = await db.query(
       `INSERT INTO project_ci (project_id, account_id, enabled, workflow, branches)
-       SELECT p.id, a.id, $3, $4, $5 FROM project p
+       SELECT p.id, a.id, $3, $4, $5 FROM active_project p
        JOIN account a ON a."userId" = p.user_id AND a."providerId" = 'github'
        WHERE p.id = $1 AND p.user_id = $2
        ON CONFLICT (project_id) DO UPDATE SET account_id = EXCLUDED.account_id,

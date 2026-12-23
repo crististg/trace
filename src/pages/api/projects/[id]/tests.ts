@@ -5,7 +5,7 @@ import { database } from "@/server/auth";
 import { runReadiness } from "@/server/run-readiness";
 import { testRequest } from "@/server/test-request";
 
-export const config = { maxDuration: 60 };
+export const config = { maxDuration: 120 };
 
 export default async function handler(req: NextApiRequest, res: NextApiResponse) {
   const context = await testRequest(req, res);
@@ -16,15 +16,14 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
   const name = req.body?.name ?? "";
   if (!tasks || typeof name !== "string" || name.length > 120 || name.includes("\0")) return res.status(400).end();
 
-  const codebase = tasks.filter(({ kind }) => kind === "codebase").map(({ task }) => task);
-  const { report, error } = await runReadiness(context, req.body, { tasks: codebase });
+  const { report, error } = await runReadiness(context, req.body, { tasks });
   if (error) return res.status(error).end();
 
   // Commit the test, ordered tasks and first run together, after network I/O.
   const result = await database().query<{ id: string; readiness: ReadinessRun }>(
     `WITH saved AS (
        INSERT INTO project_test (project_id, name)
-       SELECT id, $3 FROM project WHERE id = $1 AND user_id = $2
+       SELECT id, $3 FROM active_project WHERE id = $1 AND user_id = $2
        RETURNING id, name, project_id
      ), added AS (
        INSERT INTO project_test_task (test_id, position, kind, task)

@@ -15,7 +15,7 @@ export async function runDashboardSuite(projectId: string, userId: string, repoI
   if (!result.report) return { error: result.error };
   const { rows } = await database().query<Run>(
     `INSERT INTO project_readiness_run (project_id, report)
-     SELECT id, $3 FROM project WHERE id = $1 AND user_id = $2
+     SELECT id, $3 FROM active_project WHERE id = $1 AND user_id = $2
      RETURNING id, (report #>> '{suite,passed}')::boolean AS passed`, [projectId, userId, result.report]);
   return rows.length ? completed(projectId, rows[0]) : { error: 404 };
 }
@@ -25,7 +25,7 @@ export async function runCiSuite(projectId: string, identity: CiIdentity): Promi
   const { repoId, workflow, branch, runId, attempt, sha, repository } = identity;
   const db = database();
   const { rows: [binding] } = await db.query<{ user_id: string; account_id: string }>(
-    `SELECT p.user_id, c.account_id FROM project p
+    `SELECT p.user_id, c.account_id FROM active_project p
      JOIN project_ci c ON c.project_id = p.id
      JOIN account a ON a.id = c.account_id AND a."userId" = p.user_id AND a."providerId" = 'github'
      WHERE p.id = $1 AND p.github_repo_id::text = $2 AND c.enabled
@@ -62,7 +62,7 @@ export async function runCiSuite(projectId: string, identity: CiIdentity): Promi
       `WITH inserted AS (
          INSERT INTO project_readiness_run (project_id, report)
          SELECT p.id, $2 FROM project_ci_delivery d
-         JOIN project p ON p.id = d.project_id JOIN project_ci c ON c.project_id = p.id
+         JOIN active_project p ON p.id = d.project_id JOIN project_ci c ON c.project_id = p.id
          WHERE d.lease = $1 AND d.report_id IS NULL AND c.enabled AND c.account_id = $3
            AND c.workflow = $4 AND $5 = ANY(c.branches)
          FOR UPDATE OF d

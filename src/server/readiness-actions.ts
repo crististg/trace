@@ -16,7 +16,7 @@ Agent instructions (instructions): Can an agent learn how to perform and verify 
 
 Return one JSON result per task in input order with its exact id and all three categories. Use supported for direct evidence, partial for a demonstrated subset, blocked for a concrete obstacle, unknown for insufficient evidence, and not_applicable when outside the requested scope or inherently irrelevant. Explain why. Missing excerpts do not prove absence. Never claim runtime success.
 
-For each category cite up to three relevant excerpt IDs. Only unknown and not_applicable may have no citations. In the requested language, give one sentence on the evidence or gap and one specific fix or verification step. Leave nextStep empty for not_applicable.`;
+For each category cite up to three relevant excerpt IDs. Only unknown and not_applicable may have no citations. In the requested language, explain what you found and how it affects the requested outcome in one or two short sentences. Give one specific fix or verification step. Use Markdown backticks for file names, tool names and identifiers. Do not invent line numbers, quote code, or add links; TRACE attaches citations. Leave nextStep empty for not_applicable.`;
 
 type Source = { path: string; text: string };
 export type ActionReview = { tasks: string[]; language: Language; providers: Providers };

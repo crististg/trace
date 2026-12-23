@@ -2,12 +2,14 @@ import type { ReactNode } from "react";
 import dynamic from "next/dynamic";
 import Link from "next/link";
 import {
-  ArrowRightIcon, ChartNoAxesColumnIcon, CheckIcon, ChevronRightIcon,
-  CircleDotIcon, MinusIcon, XIcon, type LucideIcon,
+  ArrowRightIcon, ChartNoAxesColumnIcon, CircleCheckIcon, ChevronRightIcon,
+  CircleDotIcon, CircleMinusIcon, CircleXIcon, type LucideIcon,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
-import { ActionFindings, ReadinessInfo, useReadinessScores, type ReadinessScore } from "@/components/Readiness";
+import { ReadinessInfo, useReadinessScores, type ReadinessScore } from "@/components/Readiness";
+import { ActionFindings, SourceReference } from "@/components/ResultEvidence";
+import { ResultMarkdown } from "@/components/ResultMarkdown";
 import { useLanguage } from "@/lib/language";
 import { readinessCategories, type ReadinessRun } from "@/lib/readiness";
 import { scoreTone, type Score } from "@/lib/scores";
@@ -130,10 +132,16 @@ function IssueList({ detailed = false, readiness }: { detailed?: boolean; readin
   );
 }
 
-const markIcons = { good: CheckIcon, bad: XIcon, quiet: MinusIcon };
+const markIcons = { good: CircleCheckIcon, bad: CircleXIcon, quiet: CircleMinusIcon };
 
-function MetricRow({ id, metric }: { id: string; metric?: ReadinessScore }) {
+function MetricRow({ id, metric, run, showActions = true }: {
+  id: string;
+  metric?: ReadinessScore;
+  run?: ReadinessRun | null;
+  showActions?: boolean;
+}) {
   const { t } = useLanguage();
+  const checks = run?.metrics.find((entry) => entry.id === id)?.checks;
   return (
     <details className="group/metric">
       <summary className="flex min-h-12 list-none items-center gap-2 rounded-md py-2 text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-2 group-open/metric:text-foreground [&::-webkit-details-marker]:hidden">
@@ -143,35 +151,43 @@ function MetricRow({ id, metric }: { id: string; metric?: ReadinessScore }) {
           <MetricValue score={metric?.score} />
         </span>
       </summary>
-      <div className="max-w-prose space-y-3 pb-4 pl-6 text-sm leading-relaxed wrap-anywhere">
-        <p className="text-muted-foreground">{t(`questions.${id}`)}</p>
+      <div className="space-y-3 pb-4 text-sm leading-relaxed wrap-anywhere sm:pl-6">
+        <p className="max-w-prose text-muted-foreground">{t(`questions.${id}`)}</p>
         {metric && (
           <>
-            <p>{metric.detail}</p>
-            <ul className="space-y-2">
+            <p className="text-xs font-semibold tabular-nums">{metric.detail}</p>
+            <ul className="divide-y">
               {metric.marks.map((mark) => {
                 const Icon = markIcons[mark.tone];
+                const source = checks?.find((check) => check.id === mark.id);
                 return (
-                  <li key={mark.id} className="flex items-start gap-2">
+                  <li key={mark.id} className="flex items-start gap-2.5 py-3 first:pt-0 last:pb-0">
                     <Icon
                       aria-hidden="true"
-                      className="mt-1 size-3.5 shrink-0 text-muted-foreground data-[tone=good]:text-score-good data-[tone=bad]:text-score-low"
+                      className="mt-0.5 size-4 shrink-0 text-muted-foreground data-[tone=good]:text-score-good data-[tone=bad]:text-score-low"
                       data-tone={mark.tone}
                     />
-                    <span>
-                      <span className="font-medium">{mark.label}</span>
-                      <span className="text-muted-foreground"> — {mark.detail}</span>
-                    </span>
+                    <div className="min-w-0 flex-1">
+                      <div className="font-medium">
+                        {source ? mark.label : <ResultMarkdown text={mark.label} />}
+                      </div>
+                      <p className="mt-0.5 max-w-prose text-[0.8125rem] text-muted-foreground">{mark.detail}</p>
+                      {run && source?.path && (
+                        <div className="mt-2 flex">
+                          <SourceReference run={run} path={source.path} start={source.line} />
+                        </div>
+                      )}
+                    </div>
                   </li>
                 );
               })}
             </ul>
-            {metric.actions && (
+            {showActions && run && metric.actions?.length ? (
               <div className="border-t pt-3">
                 <p className="font-medium">{t("readiness.actions", metric.actions.length)}</p>
-                <ActionFindings actions={metric.actions} />
+                <ActionFindings actions={metric.actions} run={run} />
               </div>
-            )}
+            ) : null}
           </>
         )}
       </div>
@@ -183,7 +199,7 @@ export function ReadinessBreakdown({ run }: { run: ReadinessRun }) {
   const scores = useReadinessScores(run);
   return (
     <div className="divide-y divide-border">
-      {scores?.map((metric) => <MetricRow key={metric.id} id={metric.id} metric={metric} />)}
+      {scores?.map((metric) => <MetricRow key={metric.id} id={metric.id} metric={metric} run={run} showActions={false} />)}
     </div>
   );
 }
@@ -220,7 +236,7 @@ function AnalysisMetrics({ metrics, detailed = false, readiness, action }: {
           {detailed ? (
             <div className="mt-2 divide-y divide-border">
               {ids.map((id) => (
-                <MetricRow key={id} id={id} metric={scores?.find((metric) => metric.id === id)} />
+                <MetricRow key={id} id={id} metric={scores?.find((metric) => metric.id === id)} run={title === "readiness" ? readiness : null} />
               ))}
             </div>
           ) : (

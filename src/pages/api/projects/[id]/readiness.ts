@@ -4,7 +4,7 @@ import { database } from "@/server/auth";
 import { runReadiness } from "@/server/run-readiness";
 import { isUuid, testRequest } from "@/server/test-request";
 
-export const config = { maxDuration: 60 };
+export const config = { maxDuration: 120 };
 
 export default async function handler(req: NextApiRequest, res: NextApiResponse) {
   const context = await testRequest(req, res);
@@ -16,7 +16,7 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
   if (error) return res.status(error).end();
   const result = await database().query<{ run: ReadinessRun }>(
     `INSERT INTO project_readiness_run (project_id, test_id, report)
-     SELECT id, $3, $4 FROM project WHERE id = $1 AND user_id = $2
+     SELECT id, $3, $4 FROM active_project WHERE id = $1 AND user_id = $2
      RETURNING report || jsonb_build_object('id', id, 'createdAt', created_at, 'testId', test_id) AS run`,
     [id, userId, testId, report],
   );

@@ -1,10 +1,16 @@
 import type { GetServerSideProps, GetServerSidePropsContext } from "next";
 import { fromNodeHeaders } from "better-auth/node";
+import { loginMethodCookie } from "../lib/cookie-consent";
 import type { ReadinessRun } from "@/lib/readiness";
+import type { PerformanceReport } from "@/lib/performance";
 import type { TestTask } from "@/lib/test-tasks";
 import { auth, database, providers } from "./auth";
+import { purgeExpiredProjects } from "./project-deletion";
 
-export type SignInProps = { providers: typeof providers };
+export type SignInProps = {
+  providers: typeof providers;
+  lastMethod: keyof typeof providers | "email" | null;
+};
 export type HistoryEntry = {
   id: string;
   testId: string | null;
@@ -25,7 +31,11 @@ export type WorkspaceProps = {
   userName: string;
   sidebarOpen: boolean;
   removedExampleIds: string[];
-  imports: { id: string; label: string; description: string; repo: string; runCount: number; history?: ProjectHistory; readiness: ReadinessRun | null }[];
+  exampleEdits: { id: string; label: string; description: string }[];
+  imports: {
+    id: string; label: string; description: string; repo: string; runCount: number;
+    history?: ProjectHistory; readiness: ReadinessRun | null; performance?: PerformanceReport;
+  }[];
   recentRuns: RecentRun[];
   latestRuns?: HistoryPage<DashboardRun>;
   github: { enabled: boolean; accountId: string | null; canDisconnect: boolean };
@@ -35,7 +45,9 @@ export const signInProps: GetServerSideProps<SignInProps> = async ({ req, res })
   res.setHeader("Cache-Control", "private, no-store");
   const session = await auth().api.getSession({ headers: fromNodeHeaders(req.headers) });
   if (session) return { redirect: { destination: "/dashboard", permanent: false } };
-  return { props: { providers } };
+  const method = req.cookies[loginMethodCookie];
+  const lastMethod = method === "email" || method === "google" || method === "github" ? method : null;
+  return { props: { providers, lastMethod } };
 };
 
 function pageNumber(value: string | string[] | undefined) {
@@ -53,7 +65,7 @@ async function dashboardHistory(userId: string, page: number): Promise<HistoryPa
               jsonb_build_object('id', r.id, 'createdAt', r.created_at, 'testId', r.test_id) AS readiness,
             COALESCE((SELECT jsonb_agg(jsonb_build_object('kind', kind, 'task', task) ORDER BY position)
                       FROM project_test_task WHERE test_id = t.id), '[]') AS tasks
-     FROM project_readiness_run r JOIN project p ON p.id = r.project_id
+     FROM project_readiness_run r JOIN active_project p ON p.id = r.project_id
      LEFT JOIN project_test t ON t.id = r.test_id AND t.project_id = p.id
      WHERE p.user_id = $1 ORDER BY r.created_at DESC, r.id DESC LIMIT $2 OFFSET $3`,
     [userId, size + 1, (page - 1) * size],
@@ -70,7 +82,7 @@ async function loadWorkspace({ req, res, params, query }: GetServerSidePropsCont
   const session = await auth().api.getSession({ headers });
   if (!session) return { redirect: { destination: "/sign-in", permanent: false as const } };
 
-  const [projects, removedExamples, accounts, recent, latestRuns] = await Promise.all([
+  const [projects, removedExamples, exampleEdits, accounts, recent, latestRuns] = await Promise.all([
     database().query<WorkspaceProps["imports"][number]>(
       `SELECT p.id, label, description, repo,
               (SELECT count(*)::int FROM project_readiness_run WHERE project_id = p.id) AS "runCount",
@@ -78,26 +90,39 @@ async function loadWorkspace({ req, res, params, query }: GetServerSidePropsCont
                FROM project_readiness_run WHERE project_id = p.id
                  AND report #>> '{suite,defaultBranch}' IS DISTINCT FROM 'false'
                ORDER BY created_at DESC, id DESC LIMIT 1) AS readiness
-       FROM project p WHERE user_id = $1 ORDER BY p.created_at`,
+       FROM active_project p WHERE user_id = $1 ORDER BY p.created_at`,
       [session.user.id],
     ),
     database().query<{ project_id: string }>(
       "SELECT project_id FROM removed_example_project WHERE user_id = $1",
       [session.user.id],
     ),
+    database().query<WorkspaceProps["exampleEdits"][number]>(
+      `SELECT project_id AS id, label, description FROM example_project_edit e WHERE user_id = $1
+       AND NOT EXISTS (SELECT 1 FROM removed_example_project r WHERE r.user_id = e.user_id AND r.project_id = e.project_id)`,
+      [session.user.id],
+    ),
     auth().api.listUserAccounts({ headers }),
     database().query<RecentRun>(
       `SELECT r.id, p.id AS "projectId", p.label,
               CASE WHEN r.report ? 'suite' THEN 'trace.json' ELSE t.name END AS name, to_json(r.created_at) AS "createdAt"
-       FROM project_readiness_run r JOIN project p ON p.id = r.project_id
+       FROM project_readiness_run r JOIN active_project p ON p.id = r.project_id
        LEFT JOIN project_test t ON t.id = r.test_id AND t.project_id = p.id
        WHERE p.user_id = $1 ORDER BY r.created_at DESC, r.id DESC LIMIT 8`,
       [session.user.id],
     ),
     home ? dashboardHistory(session.user.id, pageNumber(query?.page)) : undefined,
+    purgeExpiredProjects(),
   ]);
   const selected = projects.rows.find((project) => project.id === params?.id);
   if (selected) {
+    // A later static check should not erase the last live result from Analysis.
+    const latest = await database().query<{ performance: PerformanceReport }>(
+      `SELECT report->'performance' AS performance FROM project_readiness_run
+       WHERE project_id = $1 AND report ? 'performance' ORDER BY created_at DESC, id DESC LIMIT 1`,
+      [selected.id],
+    );
+    if (latest.rows.length) selected.performance = latest.rows[0].performance;
     const size = 10;
     let page = pageNumber(query?.page);
     // Keep old saved-but-unrun tests accessible without duplicating tests that have runs.
@@ -131,6 +156,10 @@ async function loadWorkspace({ req, res, params, query }: GetServerSidePropsCont
       [selected.id, size + 1, (page - 1) * size],
     );
     selected.history = { entries: history.rows.slice(0, size), page, hasMore: history.rows.length > size };
+    // Reports from before commit pinning can link to the named branch only.
+    for (const run of [selected.readiness, ...selected.history.entries.map((entry) => entry.readiness)]) {
+      if (run) run.repository ??= selected.repo;
+    }
   }
   const github = accounts.find((account) => account.providerId === "github");
   return {
@@ -138,6 +167,7 @@ async function loadWorkspace({ req, res, params, query }: GetServerSidePropsCont
       userName: session.user.name.trim() || session.user.email,
       sidebarOpen: req.cookies?.sidebar_state !== "false",
       removedExampleIds: removedExamples.rows.map((row) => row.project_id),
+      exampleEdits: exampleEdits.rows,
       imports: projects.rows,
       recentRuns: recent.rows,
       ...(latestRuns && { latestRuns }),

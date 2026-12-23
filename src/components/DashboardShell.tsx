@@ -10,6 +10,7 @@ import { scoreTone, type Score } from "@/lib/scores";
 import SuiteSetup, { SuiteResults, SuiteStatus } from "@/components/SuiteSetup";
 import AgentRuns, { type AgentTest } from "@/components/AgentRuns";
 import type { ReadinessRun } from "@/lib/readiness";
+import type { PerformanceReport } from "@/lib/performance";
 import { useLanguage } from "@/lib/language";
 import { languageOptions } from "@/lib/translations";
 import { authClient } from "@/lib/auth-client";
@@ -17,10 +18,14 @@ import type { DashboardRun, HistoryEntry, ProjectHistory, WorkspaceProps } from 
 import Connections from "@/components/Connections";
 import CommandPalette from "@/components/CommandPalette";
 import NewTestRing from "@/components/NewTestRing";
+import { PerformanceResults, usePerformanceScore } from "@/components/McpPerformance";
 import { ScoreRing } from "@/components/TestRingButton";
 import ProjectSummary, { ReadinessBreakdown, type ProjectSection } from "@/components/ProjectSummary";
 import { historyPath, ReadinessInfo, runPath, runTime, useReadiness } from "@/components/Readiness";
+import { RunTasks } from "@/components/ResultEvidence";
+import { ResultMarkdown } from "@/components/ResultMarkdown";
 import ProjectActions from "@/components/ProjectActions";
+import ProjectDeletedToast from "@/components/ProjectDeletedToast";
 import { Avatar, AvatarFallback } from "@/components/ui/avatar";
 import { Button } from "@/components/ui/button";
 import { Breadcrumb as Crumbs, BreadcrumbItem, BreadcrumbLink, BreadcrumbList, BreadcrumbPage, BreadcrumbSeparator } from "@/components/ui/breadcrumb";
@@ -41,6 +46,7 @@ import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
 
 type Entry = { id: string; label: string };
+type ProjectPage = ProjectSection | "history";
 
 type ProjectRun = {
   surface: string;
@@ -56,6 +62,7 @@ type Project = Entry & {
   runCount?: number;
   history?: ProjectHistory;
   readiness?: ReadinessRun | null;
+  performance?: PerformanceReport;
   scores?: Score[];
   run?: ProjectRun;
 };
@@ -425,30 +432,19 @@ function ProjectCards({ projects, allowCreate = false }: { projects: Project[]; 
 }
 
 function RunDetails({ entry, action }: { entry: HistoryEntry; action: ReturnType<typeof useReadiness> }) {
-  const { t } = useLanguage();
+  const { readiness, tasks, testId } = entry;
   return (
     <>
-      <ol className="list-decimal space-y-3 pb-4 pl-12 marker:text-muted-foreground empty:hidden">
-        {entry.tasks.map(({ kind, task }, index) => (
-          <li key={index}>
-            <div className="whitespace-pre-wrap wrap-anywhere">{task}</div>
-            <div className="text-xs text-muted-foreground">
-              {t(`test.${kind}`)}
-              {(kind === "performance" || !(entry.readiness?.actions || entry.readiness?.metrics.some((m) => m.actions))) && ` · ${t("test.savedOnly")}`}
-            </div>
-          </li>
-        ))}
-      </ol>
-      {entry.readiness && (
-        <div className="space-y-2 pb-4 pl-7">
-          <ReadinessInfo run={entry.readiness} />
-          {entry.readiness.suite && <SuiteResults run={entry.readiness} />}
-          <ReadinessBreakdown run={entry.readiness} />
+      <RunTasks tasks={tasks} run={readiness} />
+      {readiness?.performance && <PerformanceResults report={readiness.performance} />}
+      {readiness && (
+        <div className="space-y-2">
+          <ReadinessInfo run={readiness} />
+          {readiness.suite && <SuiteResults run={readiness} />}
+          <ReadinessBreakdown run={readiness} />
         </div>
       )}
-      {entry.testId && entry.tasks.some((item) => item.kind === "codebase") && (
-        <div className="pb-4 pl-7">{action(entry.testId, entry.id)}</div>
-      )}
+      {testId && <div className="border-t pt-4">{action(testId, entry.id, tasks)}</div>}
     </>
   );
 }
@@ -487,7 +483,7 @@ function LatestRun({ entry }: { entry: DashboardRun }) {
           <span className="flex min-w-0 flex-1 flex-col gap-1">
             <span className="truncate font-medium">
               {entry.label} <span className="text-muted-foreground">· {entry.name ?? (tasks.length === 1
-                ? tasks[0].task
+                ? <ResultMarkdown inline text={tasks[0].task} />
                 : t(entry.testId ? "test.general" : "summary.readiness"))}</span>
             </span>
             <span className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
@@ -691,15 +687,16 @@ function IndexVisual({ item }: { item: Score }) {
   );
 }
 
-function ProjectDetail({ project, section }: { project: Project; section?: ProjectSection | "history" }) {
+function ProjectDetail({ project, section }: { project: Project; section?: ProjectPage }) {
   const { t } = useLanguage();
   const router = useRouter();
   const projectPath = `/dashboard/projects/${encodeURIComponent(project.id)}`;
-  const { readiness, history } = project;
+  const { readiness, history, runCount } = project;
+  const performance = usePerformanceScore(project.performance);
   const scores = readiness?.metrics ?? project.scores;
   const total = scores?.length ? overallScore(scores) : null;
   const readinessAction = useReadiness(project.id, (run) =>
-    router.replace(section ? router.asPath : runPath(project.id, run.id)));
+    router.replace(section === "analysis" ? router.asPath : runPath(project.id, run.id)));
   const [indexId, setIndexId] = useState(project.scores?.[0]?.id ?? "");
   const selectedIndex = project.scores?.find((item) => item.id === indexId) ?? project.scores?.[0];
   // Saved tests with Agent performance tasks, once each (a test appears per run in History).
@@ -710,36 +707,80 @@ function ProjectDetail({ project, section }: { project: Project; section?: Proje
       agentTests.push({ testId: entry.testId, tasks, label: entry.name ?? entry.tasks[0].task.slice(0, 60) });
     }
   }
+  const breadcrumb = (
+    <Breadcrumb
+      items={[
+        { icon: "home", label: t("nav.home"), href: "/dashboard" },
+        { icon: "folder", label: t("nav.projects"), href: "/dashboard/projects" },
+        { icon: "file", label: projectTitle(project), href: projectPath },
+        ...(section ? [{ icon: section, label: t(section === "history" ? "nav.history" : `summary.${section}`) }] : []),
+      ]}
+    />
+  );
+  if (section === "history") {
+    return (
+      <>
+        {breadcrumb}
+        <div className="project-page-head flex-wrap items-center!">
+          <div>
+            <h1>{t("nav.history")}</h1>
+            {runCount !== undefined && (
+              <p className="mt-1 text-sm text-muted-foreground tabular-nums">
+                {t(runCount === 1 ? "history.one" : "history.many", runCount)}
+              </p>
+            )}
+          </div>
+          {project.repo && readinessAction()}
+        </div>
+        {history && (history.entries.length > 0 || history.page > 1) ? (
+          <RunHistory projectId={project.id} history={history} action={readinessAction} />
+        ) : (
+          <Empty className="border">
+            <EmptyHeader>
+              <ClockIcon className="size-5 text-muted-foreground" aria-hidden="true" />
+              <EmptyDescription>{t("projects.emptyDescription")}</EmptyDescription>
+            </EmptyHeader>
+          </Empty>
+        )}
+      </>
+    );
+  }
   return (
     <>
-      <Breadcrumb
-        items={[
-          { icon: "home", label: t("nav.home"), href: "/dashboard" },
-          { icon: "folder", label: t("nav.projects"), href: "/dashboard/projects" },
-          { icon: "file", label: projectTitle(project), href: projectPath },
-          ...(section && section !== "history" ? [{ icon: section, label: t(`summary.${section}`) }] : []),
-        ]}
-      />
+      {breadcrumb}
       {!section && (
-        <div className="project-page-head">
-          <div className="min-w-0 wrap-anywhere">
-            <h1>{projectTitle(project)}</h1>
-            <p>{project.description || t("projects.emptyDescription")}</p>
-            {project.repo ? <p className="project-repo">{project.repo}</p> : null}
-            {project.repo && <SuiteSetup key={project.id} projectId={project.id} repo={project.repo} />}
-            <ProjectActions project={project} />
+        <div className="project-page-head -my-2 items-center!">
+          <div className="flex min-w-0 flex-col gap-1.5 wrap-anywhere">
+            <div className="flex items-center gap-2">
+              <h1 className="min-w-0">{projectTitle(project)}</h1>
+              <ProjectActions project={project} />
+            </div>
+            {project.repo && (
+              <div className="project-repo flex flex-wrap items-center gap-x-3 gap-y-1.5">
+                <a
+                  href={`https://github.com/${project.repo}`}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="text-muted-foreground hover:underline focus-visible:underline"
+                >
+                  {project.repo}
+                </a>
+                <SuiteSetup key={project.id} projectId={project.id} repo={project.repo} />
+              </div>
+            )}
+            <p className="flex flex-col items-start gap-1.5 text-sm">
+              {project.description && <span className="block">{project.description}</span>}
+              <ProjectRunLink project={project} />
+            </p>
           </div>
-          <div className="flex shrink-0 flex-col items-center gap-2">
-            {project.repo ? <NewTestRing project={project} score={total} large /> : total !== null && <ScoreRing score={total} large />}
-            {readiness && <span className="text-xs text-muted-foreground">{t("summary.readiness")}</span>}
-          </div>
+          {project.repo ? <NewTestRing project={project} score={total} large /> : total !== null && <ScoreRing score={total} large />}
         </div>
       )}
       {!section && project.repo && <AgentRuns key={project.id} projectId={project.id} tests={agentTests} />}
-      {section !== "history" && <ProjectSummary
+      <ProjectSummary
         projectPath={projectPath}
         section={section}
-        scores={project.scores}
+        scores={performance ? [performance] : project.scores}
         readiness={readiness}
         action={project.repo ? readinessAction() : null}
       >
@@ -796,45 +837,77 @@ function ProjectDetail({ project, section }: { project: Project; section?: Proje
             </Tabs>
           </>
         ) : null}
-      </ProjectSummary>}
-      {(!section || section === "history") && history && (history.entries.length > 0 || history.page > 1) && (
-        <Card id="history" tabIndex={-1} aria-labelledby="history-title" className="gap-0 py-0">
-          <h2 id="history-title" className="m-0! border-b px-4 py-3 text-base">{t("nav.history")}</h2>
-          <ul className="divide-y px-4">
-            {history.entries.map((test) => (
-              <li key={test.id} id={`run-${test.id}`} className="scroll-mt-4" tabIndex={-1}>
-                <details className="group/test" open={router.query.run === test.id}>
-                  <summary className="flex min-h-12 list-none items-center gap-3 py-3 focus-visible:outline-2 [&::-webkit-details-marker]:hidden">
-                    <ChevronRightIcon className="size-4 shrink-0 group-open/test:rotate-90" aria-hidden="true" />
-                    <span className="min-w-0 flex-1">
-                      <span className="block truncate font-medium">
-                        {test.readiness?.suite ? `trace.json · ${test.readiness.branch}` : test.name ?? (test.tasks.length === 1 ? test.tasks[0].task : t(test.testId ? "test.general" : "summary.readiness"))}
-                      </span>
-                      <span className="text-xs text-muted-foreground">
-                        <time dateTime={test.createdAt}>{runTime(test.createdAt)}</time>
-                        {test.tasks.length === 1 && ` · ${t(`test.${test.tasks[0].kind}`)}`}
-                        {test.tasks.length > 1 && ` · ${t("test.taskCount", test.tasks.length)}`}
-                      </span>
-                    </span>
-                    <span className="shrink-0 text-right text-sm font-medium tabular-nums">
-                      {test.readiness?.suite && <SuiteStatus passed={test.readiness.suite.passed} />}
-                      {test.readiness ? `${overallScore(test.readiness.metrics)}/100` : t("test.notRun")}
-                    </span>
-                  </summary>
-                  <RunDetails entry={test} action={readinessAction} />
-                </details>
-              </li>
-            ))}
-          </ul>
-          {(history.page > 1 || history.hasMore) && (
-            <div className="flex justify-between border-t px-4 py-3 text-sm">
-              {history.page > 1 && <Link href={`${projectPath}?page=${history.page - 1}#history`}>{t("history.newer")}</Link>}
-              {history.hasMore && <Link className="ml-auto" href={`${projectPath}?page=${history.page + 1}#history`}>{t("history.older")}</Link>}
-            </div>
-          )}
-        </Card>
+      </ProjectSummary>
+      {!section && history && history.entries.length > 0 && (
+        <RunHistory projectId={project.id} history={history} action={readinessAction} preview />
       )}
     </>
+  );
+}
+
+function RunHistory({ projectId, history, action, preview = false }: {
+  projectId: string;
+  history: ProjectHistory;
+  action: ReturnType<typeof useReadiness>;
+  preview?: boolean;
+}) {
+  const { t } = useLanguage();
+  const router = useRouter();
+  const path = historyPath(projectId);
+  const compact = preview && !router.query.run && !router.query.page;
+  const entries = compact ? history.entries.slice(0, 3) : history.entries;
+  return (
+    <Card id="history" tabIndex={-1} aria-label={t("nav.history")} className="gap-0 py-0">
+      {preview && (
+        <Link href={path} className="group flex min-h-12 items-center gap-2 border-b px-4 focus-visible:outline-2 focus-visible:-outline-offset-2">
+          <ClockIcon className="size-4" aria-hidden="true" />
+          <h2 className="m-0! text-base group-hover:underline">{t("nav.history")}</h2>
+          <ChevronRightIcon className="size-4" aria-hidden="true" />
+        </Link>
+      )}
+      <ul className="divide-y px-4">
+        {entries.map((test) => (
+          <li key={test.id} id={`run-${test.id}`} className="scroll-mt-4" tabIndex={-1}>
+            <details className="group/test" open={router.query.run === test.id}>
+              <summary className="flex min-h-12 list-none items-center gap-3 py-3 focus-visible:outline-2 [&::-webkit-details-marker]:hidden">
+                <ChevronRightIcon className="size-4 shrink-0 group-open/test:rotate-90" aria-hidden="true" />
+                <span className="min-w-0 flex-1">
+                  <span className="block truncate font-medium">
+                    {test.readiness?.suite ? `trace.json · ${test.readiness.branch}` : test.name ?? (test.tasks.length === 1
+                      ? <ResultMarkdown inline text={test.tasks[0].task} />
+                      : t(test.testId ? "test.general" : "summary.readiness"))}
+                  </span>
+                  <span className="text-xs text-muted-foreground">
+                    <time dateTime={test.createdAt}>{runTime(test.createdAt)}</time>
+                    {test.readiness?.suite && ` · ${test.readiness.suite.source === "github" ? "GitHub Actions" : "TRACE"}`}
+                    {test.tasks.length === 1 && ` · ${t(`test.${test.tasks[0].kind}`)}`}
+                    {test.tasks.length > 1 && ` · ${t("test.taskCount", test.tasks.length)}`}
+                  </span>
+                </span>
+                <span className="flex shrink-0 flex-col items-end gap-1 text-sm font-medium tabular-nums">
+                  {test.readiness?.suite && <SuiteStatus passed={test.readiness.suite.passed} />}
+                  {test.readiness ? (
+                    <span className={test.readiness.suite ? "text-xs text-muted-foreground" : undefined}>
+                      <span className="sr-only">{t("summary.readiness")}: </span>
+                      {overallScore(test.readiness.metrics)}/100
+                    </span>
+                  ) : t("test.notRun")}
+                </span>
+              </summary>
+              <div className="pb-4 sm:pl-7">
+                <RunDetails entry={test} action={action} />
+              </div>
+            </details>
+          </li>
+        ))}
+      </ul>
+      {!compact && (history.page > 1 || history.hasMore) && (
+        <div className="flex justify-between border-t px-4 py-3 text-sm">
+          {history.page > 1 && <Link href={`${path}?page=${history.page - 1}`}>{t("history.newer")}</Link>}
+          {history.hasMore && <Link className="ml-auto" href={`${path}?page=${history.page + 1}`}>{t("history.older")}</Link>}
+        </div>
+      )}
+    </Card>
   );
 }
 
@@ -846,6 +919,7 @@ const crumbIcons = {
   file: FileIcon,
   issues: CircleDotIcon,
   analysis: ChartNoAxesColumnIcon,
+  history: ClockIcon,
   settings: SettingsIcon,
   preferences: SlidersHorizontalIcon,
   connections: LinkIcon,
@@ -1227,6 +1301,7 @@ export default function DashboardShell({
   projectSection,
   imports,
   removedExampleIds,
+  exampleEdits,
   recentRuns,
   latestRuns,
   userName,
@@ -1235,9 +1310,11 @@ export default function DashboardShell({
 }: WorkspaceProps & {
   view?: "home" | "projects" | "project" | "settings" | "preferences" | "connections";
   projectId?: string;
-  projectSection?: ProjectSection | "history";
+  projectSection?: ProjectPage;
 }) {
-  const examples = startingProjects.filter((project) => !removedExampleIds.includes(project.id));
+  const examples = startingProjects
+    .filter((project) => !removedExampleIds.includes(project.id))
+    .map((project) => ({ ...project, ...exampleEdits.find((edit) => edit.id === project.id) }));
   const projects: Project[] = [...imports, ...examples];
   const [logoutFailed, setLogoutFailed] = useState(false);
   const [projectsOpen, setProjectsOpen] = useState(true);
@@ -1363,7 +1440,7 @@ export default function DashboardShell({
   }
 
   function navigation(compact = false, folded = false) {
-    const showingHistory = Boolean(selectedHistory);
+    const showingHistory = projectSection === "history" || Boolean(selectedHistory);
     const showProjects = projectsOpen && !compact;
     const showHistory = historyOpen && !compact;
     const projectRows = showProjects ? projects.length : 0;
@@ -1433,7 +1510,7 @@ export default function DashboardShell({
                           render={<Link href="/dashboard/projects" />}
                           aria-label={t("nav.projects")}
                           tooltip={compact ? t("nav.projects") : undefined}
-                          isActive={view === "projects" || (view === "project" && !showProjects)}
+                          isActive={view === "projects" || (view === "project" && (!showProjects || projectId === "new") && !showingHistory)}
                         >
                           <FolderIcon />
                           {!compact && <span>{t("nav.projects")}</span>}
@@ -1494,7 +1571,7 @@ export default function DashboardShell({
                     </DropdownMenu>
                   ) : (
                     <CollapsibleTrigger
-                      render={<SidebarMenuButton className="sidebar-row" isActive={showingHistory && !showHistory} />}
+                      render={<SidebarMenuButton className="sidebar-row" isActive={showingHistory && (!showHistory || !selectedHistory)} />}
                       aria-label={historyOpen ? t("aria.collapseHistory") : t("aria.expandHistory")}
                       inert={folded}
                     >
@@ -1555,6 +1632,7 @@ export default function DashboardShell({
           <div className="flex flex-col gap-6 px-4 pt-[max(1.25rem,env(safe-area-inset-top,0px))] pb-[max(1.25rem,env(safe-area-inset-bottom,0px))] md:px-9 md:py-7">{main}</div>
         </SidebarInset>
       </SidebarProvider>
+      {(view === "home" || view === "projects") && <ProjectDeletedToast key={projects.length} />}
     </TooltipProvider>
     </SearchSlot.Provider>
     </MobileNavContext.Provider>

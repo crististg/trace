@@ -10,4 +10,16 @@ export type McpSelection = {
   tools: string[];
 };
 
+export type PerformanceTask = {
+  task: string;
+  outcome: "completed" | "blocked" | "limit" | "error" | "timeout" | "quota";
+  durationMs: number;
+  calls: { tool: string; durationMs: number; ok: boolean }[];
+};
+
+export type PerformanceReport = {
+  host: string;
+  tasks: PerformanceTask[];
+};
+
 export const maxSelectedTools = 16;

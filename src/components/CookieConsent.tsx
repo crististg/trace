@@ -1,39 +1,42 @@
 import { CookieIcon } from "lucide-react";
-import { useState, useSyncExternalStore } from "react";
+import { type ReactNode, useState, useSyncExternalStore } from "react";
 import { michroma } from "@/fonts";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
 import { readCookieChoice, saveCookieChoice, subscribeCookieChoice } from "@/lib/cookie-consent";
 
-export default function CookieConsent() {
+export function CookiePreferencesTrigger() {
+  return <DialogTrigger>Cookie preferences</DialogTrigger>;
+}
+
+export default function CookieConsent({ children }: { children: ReactNode }) {
   // Wait for the browser's answer so returning visitors never see a flash of the card.
   const choice = useSyncExternalStore(subscribeCookieChoice, readCookieChoice, () => undefined);
   const [open, setOpen] = useState(false);
-  const [rememberLayout, setRememberLayout] = useState(false);
+  const [rememberPreferences, setRememberPreferences] = useState(false);
 
-  function save(allowLayout: boolean) {
-    saveCookieChoice(allowLayout ? "accepted" : "rejected");
+  function save(allowPreferences: boolean) {
+    saveCookieChoice(allowPreferences ? "accepted" : "rejected");
     setOpen(false);
   }
-
-  if (choice === undefined) return null;
 
   return (
     <Dialog
       open={open}
       onOpenChange={(next) => {
-        if (next) setRememberLayout(choice === "accepted");
+        if (next) setRememberPreferences(choice === "accepted");
         setOpen(next);
       }}
     >
-      {choice === null ? (
+      {children}
+      {choice === null && (
         <aside className="cookie-consent" aria-labelledby="cookie-title">
           <h2 id="cookie-title" className="flex items-center gap-2 font-heading text-base">
             <CookieIcon className="size-5" strokeWidth={1.6} aria-hidden="true" />
             Cookies
           </h2>
           <p className="mt-2 text-sm leading-relaxed text-muted-foreground">
-            TRACE uses cookies to keep you signed in. With your permission, we’ll also remember your sidebar layout.
+            TRACE uses cookies to keep you signed in. With your permission, we’ll also remember your last sign-in method and sidebar layout.
           </p>
           <div className="mt-4 flex gap-2">
             <Button className="h-10 flex-1" onClick={() => save(true)}>Accept</Button>
@@ -42,12 +45,6 @@ export default function CookieConsent() {
             </DialogTrigger>
           </div>
         </aside>
-      ) : (
-        <footer className="mx-auto mt-auto w-[min(72rem,calc(100%-3rem))] pb-[max(1rem,env(safe-area-inset-bottom))] text-right">
-          <DialogTrigger className="min-h-11 text-sm text-muted-foreground underline underline-offset-4 hover:text-foreground focus-visible:outline-2">
-            Cookie preferences
-          </DialogTrigger>
-        </footer>
       )}
       <DialogContent
         className={`${michroma.variable} cookie-preferences top-1/2 max-h-[90dvh] max-w-lg -translate-y-1/2 gap-0 overflow-y-auto overscroll-contain rounded-[var(--radius-surface)] p-5`}
@@ -68,17 +65,17 @@ export default function CookieConsent() {
           </div>
           <div className="py-4">
             <label className="flex cursor-pointer items-center justify-between gap-3 font-semibold">
-              Remember sidebar layout
+              Remember sign-in method and sidebar layout
               <input
                 type="checkbox"
                 className="size-4 shrink-0 accent-foreground focus-visible:outline-2 focus-visible:outline-offset-2"
-                aria-describedby="cookie-sidebar"
-                checked={rememberLayout}
-                onChange={(event) => setRememberLayout(event.target.checked)}
+                aria-describedby="cookie-preferences-detail"
+                checked={rememberPreferences}
+                onChange={(event) => setRememberPreferences(event.target.checked)}
               />
             </label>
-            <p id="cookie-sidebar" className="mt-1.5 leading-relaxed text-muted-foreground">
-              A cookie remembers whether your dashboard sidebar is open or closed for seven days. Turning this off removes the cookie.
+            <p id="cookie-preferences-detail" className="mt-1.5 leading-relaxed text-muted-foreground">
+              This browser remembers which sign-in button you last used for 30 days and whether your sidebar is open for seven days. Turning this off removes both cookies.
             </p>
           </div>
         </div>
@@ -87,7 +84,7 @@ export default function CookieConsent() {
         </p>
         <div className="mt-5 flex flex-wrap justify-end gap-2">
           <Button variant="outline" className="h-10" onClick={() => save(false)}>Reject optional</Button>
-          <Button className="h-10" onClick={() => save(rememberLayout)}>Save preferences</Button>
+          <Button className="h-10" onClick={() => save(rememberPreferences)}>Save preferences</Button>
         </div>
       </DialogContent>
     </Dialog>

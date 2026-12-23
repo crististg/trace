@@ -6,6 +6,7 @@ import { useRouter } from "next/router";
 import { michroma, montserrat } from "@/fonts";
 import CookieConsent from "@/components/CookieConsent";
 import Header from "@/components/Header";
+import MarketingFooter from "@/components/MarketingFooter";
 import { LanguageProvider } from "@/lib/language";
 
 function useMatteGrid() {
@@ -62,7 +63,11 @@ export default function App({ Component, pageProps }: AppProps) {
         {hideGrid ? null : <div aria-hidden="true" className="grid-layer" />}
         {hideSiteChrome ? null : <Header />}
         <Component {...pageProps} />
-        {isMarketing && <CookieConsent />}
+        {isMarketing && (
+          <CookieConsent>
+            <MarketingFooter />
+          </CookieConsent>
+        )}
       </div>
     </LanguageProvider>
   );

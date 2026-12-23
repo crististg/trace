@@ -16,7 +16,7 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
   const language = languageOptions.find(({ value }) => value === req.body?.language)?.value;
   if (!isTestKind(kind) || !language) return res.status(400).end();
   const { rows } = await database().query<{ github_repo_id: string }>(
-    "SELECT github_repo_id FROM project WHERE id = $1 AND user_id = $2", [id, userId],
+    "SELECT github_repo_id FROM active_project WHERE id = $1 AND user_id = $2", [id, userId],
   );
   if (!rows.length) return res.status(404).end();
   const providers = modelProviders();

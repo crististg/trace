@@ -1,6 +1,7 @@
 import { fromNodeHeaders } from "better-auth/node";
 import type { NextApiRequest, NextApiResponse } from "next";
 import { auth, database } from "@/server/auth";
+import { purgeExpiredProjects } from "@/server/project-deletion";
 
 type Repository = {
   id: number;
@@ -75,13 +76,19 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
 
   const repo = summarize(await response.json());
   if (repo.id !== id) return res.status(502).end();
+  // Re-import during the grace period restores the original; after it, start fresh.
+  await purgeExpiredProjects();
   const result = await database().query<{ id: string }>(
     `INSERT INTO project (user_id, github_repo_id, label, description, repo)
      VALUES ($1, $2, $3, $4, $5)
      ON CONFLICT (user_id, github_repo_id) DO UPDATE SET
-       label = excluded.label, description = excluded.description, repo = excluded.repo
+       label = CASE WHEN project.customized THEN project.label ELSE excluded.label END,
+       description = CASE WHEN project.customized THEN project.description ELSE excluded.description END,
+       repo = excluded.repo, undo_until = NULL
+     WHERE project.undo_until IS NULL OR project.undo_until > now()
      RETURNING id`,
     [session.user.id, repo.id, repo.name, repo.description, repo.fullName],
   );
+  if (!result.rowCount) return res.status(409).end();
   return res.status(200).json({ id: result.rows[0].id });
 }

@@ -29,6 +29,7 @@ test("Google signup → GitHub link → import → sign in with GitHub on the sa
   const pushSha = "abcd".repeat(10);
   let pushReads = 0;
   let actionResults;
+  const decisions = [];
   let canRead = true;
   let truncated = false;
   const files = new Map();
@@ -101,6 +102,9 @@ test("Google signup → GitHub link → import → sign in with GitHub on the sa
         if (JSON.parse(init.body).response_format.json_schema.name === "trace_suite") {
           return Response.json({ choices: [{ message: { content: JSON.stringify({ tests: suiteSuggestions }) } }] });
         }
+        if (JSON.parse(init.body).response_format.json_schema.name === "mcp_step") {
+          return Response.json({ choices: [{ message: { content: JSON.stringify(decisions.shift()) } }] });
+        }
         if (JSON.parse(init.body).response_format.json_schema.name === "readiness_actions") {
           return Response.json({ choices: [{ message: { content: JSON.stringify({ results: actionResults }) } }] });
         }
@@ -125,9 +129,9 @@ test("Google signup → GitHub link → import → sign in with GitHub on the sa
     }
   });
   const { auth, database } = await import("../src/server/auth.ts");
-  const { dashboardProps, workspaceProps } = await import("../src/server/pages.ts");
+  const { dashboardProps, signInProps, workspaceProps } = await import("../src/server/pages.ts");
   const { default: repos } = await import("../src/pages/api/github/repos.ts");
-  const { default: removeProject } = await import("../src/pages/api/projects/[id].ts");
+  const { default: updateProject } = await import("../src/pages/api/projects/[id].ts");
   const { default: createTest } = await import("../src/pages/api/projects/[id]/tests.ts");
   const { default: suggest } = await import("../src/pages/api/projects/[id]/suggestions.ts");
   const { default: readiness } = await import("../src/pages/api/projects/[id]/readiness.ts");
@@ -143,6 +147,7 @@ test("Google signup → GitHub link → import → sign in with GitHub on the sa
   function browser() {
     const jar = new Map();
     let sessionMaxAge;
+    let undoUntil;
     const headers = () => ({
       origin, "content-type": "application/json",
       cookie: [...jar].map(([key, value]) => `${key}=${value}`).join("; "),
@@ -170,10 +175,10 @@ test("Google signup → GitHub link → import → sign in with GitHub on the sa
       const lifetime = Date.parse(session.expiresAt) - Date.parse(session.createdAt);
       assert.ok(Math.abs(lifetime - seconds * 1000) < 1000, `expected ${days} days in PostgreSQL, got ${lifetime} ms`);
     }
-    async function oauth(provider, { link = false, remember = false } = {}) {
+    async function oauth(provider, { link = false, remember = false, rememberMethod = false } = {}) {
       const start = await request(link ? "link-social" : "sign-in/social", {
         provider, callbackURL: "/dashboard", errorCallbackURL: "/sign-in",
-        additionalData: { remember },
+        additionalData: { remember, rememberMethod },
       });
       assert.equal(start.status, 200);
       const { searchParams } = new URL((await start.json()).url);
@@ -183,9 +188,15 @@ test("Google signup → GitHub link → import → sign in with GitHub on the sa
       const response = await request(`callback/${provider}?code=fixture&state=${encodeURIComponent(state)}`);
       return new URL(response.headers.get("location"), origin);
     }
-    const res = { setHeader() {}, status(code) { this.code = code; return this; }, json: (data) => data, end() {} };
+    const res = {
+      setHeader(key, value) { if (key === "X-Undo-Until") undoUntil = value; },
+      status(code) { this.code = code; return this; },
+      json: (data) => data,
+      end() {},
+    };
     return {
       request, oauth, assertLifetime,
+      lastMethod: async () => (await signInProps({ req: { headers: headers(), cookies: Object.fromEntries(jar) }, res })).props.lastMethod,
       discover: async (id, body) => {
         const data = await discover({ method: "POST", headers: headers(), query: { id }, body }, res);
         return { status: res.code, data };
@@ -210,19 +221,29 @@ test("Google signup → GitHub link → import → sign in with GitHub on the sa
         return { status: res.code, data };
       },
       repositories: (body) => repos({ method: body ? "POST" : "GET", headers: headers(), query: {}, body }, res),
+      edit: async (id, name, description) => {
+        await updateProject({ method: "PATCH", headers: headers(), query: { id }, body: { name, description } }, res);
+        return res.code;
+      },
       remove: async (id, name) => {
-        await removeProject({ method: "DELETE", headers: headers(), query: { id }, body: { name } }, res);
+        await updateProject({ method: "DELETE", headers: headers(), query: { id }, body: { name } }, res);
+        return res.code;
+      },
+      get undoUntil() { return undoUntil; },
+      undo: async (id, deadline = undoUntil) => {
+        await updateProject({ method: "POST", headers: headers(), query: { id }, body: { undoUntil: deadline } }, res);
         return res.code;
       },
     };
   }
 
   const first = browser();
+  assert.equal(await first.lastMethod(), null);
   // First-time OAuth users get one day even when starting on the login page.
-  assert.equal((await first.oauth("google", { remember: true })).pathname, "/dashboard");
+  assert.equal((await first.oauth("google", { remember: true, rememberMethod: true })).pathname, "/dashboard");
   await first.assertLifetime(1);
   assert.equal((await first.workspace()).github.accountId, null);
-  assert.equal((await first.oauth("github", { link: true })).pathname, "/dashboard");
+  assert.equal((await first.oauth("github", { link: true, rememberMethod: true })).pathname, "/dashboard");
   await first.assertLifetime(1);
   const linked = await first.workspace();
   assert.equal(linked.userName, "Google Test");
@@ -233,9 +254,11 @@ test("Google signup → GitHub link → import → sign in with GitHub on the sa
   assert.equal((await first.repositories({ id: 42 })).id, project.id);
   await first.request("sign-out", {});
   assert.equal(await first.workspace(), undefined);
-  assert.equal((await first.oauth("github", { remember: true })).pathname, "/dashboard");
+  assert.equal(await first.lastMethod(), "google", "linking GitHub is not a sign-in");
+  assert.equal((await first.oauth("github", { remember: true, rememberMethod: true })).pathname, "/dashboard");
   await first.assertLifetime(10);
   assert.equal((await first.workspace()).imports[0].id, project.id);
+  assert.equal((await first.workspace()).imports[0].runCount, 0);
 
   const second = browser();
   const credentials = { email: otherEmail, password: randomUUID() };
@@ -243,9 +266,11 @@ test("Google signup → GitHub link → import → sign in with GitHub on the sa
   assert.equal(signup.status, 200);
   await second.assertLifetime(1);
   await second.request("sign-out", {});
-  assert.equal((await second.request("sign-in/email", credentials, { "x-trace-remember": "1" })).status, 200);
+  assert.equal(await second.lastMethod(), null, "no optional cookie without consent");
+  assert.equal((await second.request("sign-in/email", credentials, { "x-trace-remember": "1", "x-trace-remember-method": "1" })).status, 200);
   await second.assertLifetime(10);
   await second.request("sign-out", {});
+  assert.equal(await second.lastMethod(), "email");
   assert.equal((await second.request("sign-in/email", credentials)).status, 200);
   await second.assertLifetime(1);
   await first.assertLifetime(10);
@@ -318,8 +343,8 @@ test("Google signup → GitHub link → import → sign in with GitHub on the sa
     assert.equal((await first.run(project.id, "not-an-id")).status, 400);
     assert.equal((await first.run(project.id, randomUUID())).status, 404);
     assert.equal((await first.run(project.id, performance.id)).status, 404);
-    files.set("src/mcp/server.ts", 'import { McpServer } from "@modelcontextprotocol/sdk"; server.registerTool("cart", { inputSchema: {} })');
-    files.set("public/sitemap.xml", "<urlset><url><loc>https://example.test/cart</loc></url></urlset>");
+    files.set("src/mcp/server.ts", 'import { McpServer } from "@modelcontextprotocol/sdk";\r\n\r\nserver.registerTool("cart", {\r\n  inputSchema: {} })');
+    files.set("public/sitemap.xml", "<urlset>\n<url><loc>https://example.test/cart</loc></url></urlset>");
     files.set("AGENTS.md", "# Private instructions\nnpm test");
     files.set("public/llms.txt", "  ");
     files.set("tests/robots.txt", "Sitemap: https://example.test/sitemap.xml");
@@ -331,10 +356,17 @@ test("Google signup → GitHub link → import → sign in with GitHub on the sa
     assert.equal(run.inspected, 4);
     assert.equal(run.skipped, 1);
     assert.deepEqual(run.metrics.map((m) => [m.id, m.score]), [["mcp", 100], ["sitemap", 67], ["instructions", 67]]);
+    assert.equal(run.repository, "fixture/project");
+    assert.equal(run.commitSha, "d12cefa67890");
+    assert.equal(run.treeSha, "abcde1234567");
+    assert.deepEqual(run.metrics.map((metric) => metric.checks.map((check) => check.line)), [
+      [1, 3, 4], [1, 2, undefined], [1, undefined, 2],
+    ]);
     assert.equal(run.metrics[0].checks[1].path, "src/mcp/server.ts");
     assert.equal(run.metrics[2].checks[1].path, null);
     assert.doesNotMatch(JSON.stringify(run), /Private instructions|local-github|registerTool/);
     const afterRerun = await first.workspace(project.id);
+    assert.equal(afterRerun.imports[0].runCount, 3);
     assert.deepEqual(afterRerun.imports[0].history.entries.map((item) => item.readiness), [run, performance.readiness, mixed.readiness]);
     assert.deepEqual(afterRerun.recentRuns.map((item) => item.id), [run.id, performance.readiness.id, mixed.readiness.id]);
     const home = await first.dashboard();
@@ -345,7 +377,7 @@ test("Google signup → GitHub link → import → sign in with GitHub on the sa
     })));
     assert.deepEqual((await second.dashboard()).latestRuns.entries, []);
     assert.deepEqual((await second.workspace(project.id)).recentRuns, []);
-    assert.deepEqual((await first.workspace()).imports[0].readiness, run);
+    assert.deepEqual(home.imports[0].readiness, run);
     canRead = false;
     assert.equal((await first.run(project.id)).status, 409);
     assert.equal((await first.createTest(project.id, "No access")).status, 409);
@@ -456,7 +488,73 @@ test("Google signup → GitHub link → import → sign in with GitHub on the sa
     await pool.query("DELETE FROM project_test WHERE id = ANY($1)", [[mixed.id, created.data.id]]);
     files.clear();
   });
+  await t.test("MCP only runs approved tools and keeps live results with the correct test", async (t) => {
+    const { calls, methods, product, endpoint } = await mcpFixture(t);
+    await pool.query('DELETE FROM suggestion_usage WHERE user_id = (SELECT id FROM "user" WHERE email = $1)', [googleEmail]);
+    assert.equal((await browser().discover(project.id, endpoint)).status, 401);
+    assert.equal((await second.discover(project.id, endpoint)).status, 404);
+    for (const url of ["http://example.test/mcp", "https://127.0.0.1/mcp", "https://[::1]/mcp", "https://user:password@example.test"]) {
+      assert.equal((await first.discover(project.id, { url })).status, 400);
+    }
+    assert.deepEqual(methods, []);
+    assert.equal((await first.discover(project.id, { url: endpoint.url })).status, 424);
+    const catalog = await first.discover(project.id, endpoint);
+    assert.equal(catalog.status, 200);
+    assert.deepEqual(catalog.data.tools.map((tool) => tool.name), ["catalog", "product.find"]);
+    assert.deepEqual(methods, ["initialize", "notifications/initialized", "tools/list", "tools/list", "delete"]);
+    assert.deepEqual(calls, []);
+    const mcp = { ...endpoint, tools: [catalog.data.tools[1].fingerprint] };
+    const drafts = [
+      { kind: "performance", task: "Find a pear" },
+      { kind: "performance", task: "Check stock" },
+      { kind: "codebase", task: "Check the sitemap" },
+    ];
+    assert.equal((await second.createTest(project.id, drafts, "", { mcp })).status, 404);
+    assert.equal((await first.createTest(project.id, drafts, "", { mcp: { ...mcp, tools: [] } })).status, 400);
+    const call = { action: "call", tool: "product.find", args: '{"query":"pear"}' };
+    const done = { action: "completed", tool: "", args: "{}" };
+    decisions.push(call, done, { ...call, tool: "catalog" });
+    const created = await first.createTest(project.id, drafts, "MCP test", { mcp });
+    assert.equal(created.status, 201);
+    const live = created.data.readiness.performance;
+    assert.deepEqual(live.tasks.map((task) => task.outcome), ["completed", "blocked"]);
+    assert.deepEqual(live.tasks.map((task) => task.calls.length), [1, 0]);
+    assert.equal(live.tasks[0].calls[0].tool, "product.find");
+    assert.ok(live.tasks[0].calls[0].ok && live.tasks[0].durationMs >= 0);
+    assert.deepEqual(calls, [{ name: "product.find", arguments: { query: "pear" } }]);
+    assert.match(prompts.at(-2)[1].content, /fixture-result/);
+    assert.doesNotMatch(JSON.stringify(prompts.slice(-3)), /fixture-bearer-value|local-github|Check the sitemap|"catalog"/);
+    assert.doesNotMatch(JSON.stringify(created.data), /fixture-bearer-value|fixture-result|test-session|"query"/);
+    const testId = created.data.id;
+    await first.run(project.id, testId);
+    const saved = (await first.workspace(project.id)).imports[0];
+    assert.deepEqual(saved.performance, live);
+    assert.deepEqual(saved.history.entries[1].readiness.performance, live);
+    assert.equal(saved.history.entries[0].readiness.performance, undefined);
+    assert.equal(calls.length, 1);
+    decisions.push({ ...call, args: '{"query":"missing"}' }, done, done);
+    const rerun = await first.run(project.id, testId, { mcp, tasks: ["different task"] });
+    assert.equal(rerun.status, 201);
+    assert.deepEqual(rerun.data.performance.tasks.map((task) => task.task), ["Find a pear", "Check stock"]);
+    assert.deepEqual(rerun.data.performance.tasks.map((task) => task.outcome), ["blocked", "blocked"]);
+    assert.equal(rerun.data.performance.tasks[0].calls[0].ok, false);
+    decisions.push(call, call, call, call, call, done);
+    const bounded = await first.run(project.id, testId, { mcp });
+    assert.equal(bounded.data.performance.tasks[0].outcome, "limit");
+    assert.equal(bounded.data.performance.tasks[0].calls.length, 4);
+    product.description = "Changed definition";
+    assert.equal((await first.run(project.id, testId, { mcp })).status, 424);
+    assert.equal(calls.length, 6);
+    assert.equal(methods.at(-1), "delete");
+    const beforeLimit = methods.length;
+    await pool.query('UPDATE suggestion_usage SET requests = 20 WHERE user_id = (SELECT id FROM "user" WHERE email = $1)', [googleEmail]);
+    assert.equal((await first.discover(project.id, endpoint)).status, 429);
+    assert.equal((await first.run(project.id, testId, { mcp })).status, 429);
+    assert.equal(methods.length, beforeLimit);
+    await pool.query("DELETE FROM project_test WHERE id = $1", [testId]);
+  });
   await t.test("the owner can create tests and page through run history", async () => {
+    const previousRuns = (await first.workspace()).imports[0].runCount;
     const task = "Find the project settings";
     assert.equal((await browser().createTest(project.id, task)).status, 401);
     assert.equal((await second.createTest(project.id, task)).status, 404);
@@ -495,6 +593,15 @@ test("Google signup → GitHub link → import → sign in with GitHub on the sa
     const earlier = (await first.workspace(project.id, { page: "2" })).imports[0].history;
     assert.equal(earlier.hasMore, false);
     assert.equal(earlier.entries[0].testId, saved.data.id);
+    const linked = (await first.workspace(project.id, { run: saved.data.readiness.id })).imports[0];
+    assert.equal(linked.history.page, 2);
+    assert.equal(linked.history.entries[0].id, saved.data.readiness.id);
+    assert.equal(linked.runCount, previousRuns + 11, "count all runs, not tasks or just one page");
+    const draft = await pool.query("INSERT INTO project_test (project_id) VALUES ($1) RETURNING id", [project.id]);
+    const withDraft = (await first.workspace(project.id)).imports[0];
+    assert.equal(withDraft.history.entries[0].readiness, null);
+    assert.equal(withDraft.runCount, linked.runCount, "saved-only tests are not runs");
+    assert.deepEqual((await first.workspace()).recentRuns.map((run) => run.id), latest.entries.slice(0, 8).map((entry) => entry.id));
     const home = await first.dashboard();
     const allRuns = [...latest.entries, ...earlier.entries];
     for (let page = 1; page <= Math.ceil(allRuns.length / 3); page++) {
@@ -506,6 +613,24 @@ test("Google signup → GitHub link → import → sign in with GitHub on the sa
       assert.deepEqual(result.recentRuns, home.recentRuns, "paging does not replace the sidebar history");
     }
     assert.deepEqual((await first.dashboard()).latestRuns, home.latestRuns, "returning keeps the original runs");
+    await pool.query("DELETE FROM project_test WHERE id = $1", [draft.rows[0].id]);
+  });
+  await t.test("only the owner can edit project details and re-import preserves edits", async () => {
+    assert.equal(await browser().edit(project.id, "Shop", ""), 401);
+    assert.equal(await second.edit(project.id, "Shop", ""), 404);
+    assert.equal(await first.edit(project.id, "  ", ""), 400);
+    assert.equal(await first.edit(project.id, "Two\nlines", ""), 400);
+    assert.equal(await first.edit(project.id, "a".repeat(121), ""), 400);
+    assert.equal(await first.edit(project.id, "Shop", "a".repeat(1001)), 400);
+    assert.equal(await first.edit(project.id, " Shop ", " Cart and checkout "), 204);
+    assert.equal((await first.repositories({ id: 42 })).id, project.id);
+    const workspace = await first.workspace();
+    assert.equal(workspace.imports[0].label, "Shop");
+    assert.equal(workspace.imports[0].description, "Cart and checkout");
+    assert.equal(workspace.imports[0].repo, repo.full_name);
+    assert.equal(workspace.recentRuns[0].label, "Shop");
+    assert.equal(await first.remove(project.id, repo.name), 404);
+    assert.equal(await first.edit(project.id, repo.name, ""), 204);
   });
   const workflow = ".github/workflows/trace.yml";
   async function dispatch(overrides = {}, body = { projectId: project.id }) {
@@ -648,6 +773,7 @@ test("Google signup → GitHub link → import → sign in with GitHub on the sa
   assert.equal((await first.repositories()).connected, false);
   assert.equal((await first.suggest(project.id, "codebase")).status, 409);
   await first.request("sign-out", {});
+  assert.equal(await first.lastMethod(), "github");
   assert.equal((await first.oauth("google")).pathname, "/dashboard");
   await first.assertLifetime(1);
   assert.equal((await first.workspace()).imports[0].id, project.id);
@@ -673,8 +799,27 @@ test("Google signup → GitHub link → import → sign in with GitHub on the sa
     assert.equal(await first.remove(project.id, ""), 400);
     assert.equal(await first.remove(project.id, "Project"), 404);
     assert.equal(await first.remove(project.id, "project "), 404);
-    assert.equal((await first.workspace()).imports[0].id, project.id);
+    const before = await first.workspace(project.id);
+    assert.equal(before.imports[0].id, project.id);
     assert.equal(await first.remove(project.id, repo.name), 204);
+    const deadline = first.undoUntil;
+    assert.ok(Date.parse(deadline) > Date.now());
+    assert.deepEqual((await first.workspace()).imports, []);
+    assert.deepEqual((await first.workspace()).recentRuns, []);
+    assert.equal(await first.edit(project.id, "Hidden", ""), 404);
+    assert.equal((await first.run(project.id)).status, 404);
+    assert.equal(await browser().undo(project.id, deadline), 401);
+    assert.equal(await second.undo(project.id, deadline), 404);
+    assert.equal(await first.undo(project.id, "invalid"), 400);
+    assert.equal(await first.undo(project.id), 204);
+    assert.deepEqual((await first.workspace(project.id)).imports, before.imports);
+    assert.equal(await first.undo(project.id), 404);
+    assert.equal(await first.remove(project.id, repo.name), 204);
+    assert.equal(await first.undo(project.id, deadline), 404, "an old toast cannot restore a later deletion");
+    const expired = new Date(Date.now() - 1000).toISOString();
+    await pool.query("UPDATE project SET undo_until = $2 WHERE id = $1", [project.id, expired]);
+    assert.equal(await first.undo(project.id, expired), 404);
+    assert.deepEqual((await first.workspace()).imports, []);
     assert.equal((await pool.query("SELECT id FROM project_readiness_run WHERE project_id = $1", [project.id])).rowCount, 0);
     assert.equal((await pool.query("SELECT id FROM project_test WHERE project_id = $1", [project.id])).rowCount, 0);
     assert.deepEqual((await first.workspace()).imports, []);
@@ -684,8 +829,19 @@ test("Google signup → GitHub link → import → sign in with GitHub on the sa
   await t.test("removing an example only affects the current workspace", async () => {
     assert.equal(await first.remove("web-app", "Web App"), 400);
     assert.deepEqual((await first.workspace()).removedExampleIds, []);
-    assert.equal(await first.remove("web-app", "Web app"), 204);
+    assert.equal(await first.edit("web-app", "Demo", "Local example"), 204);
+    assert.deepEqual((await first.workspace()).exampleEdits, [{ id: "web-app", label: "Demo", description: "Local example" }]);
+    assert.deepEqual((await second.workspace()).exampleEdits, []);
+    assert.equal(await first.remove("web-app", "Web app"), 400);
+    assert.equal(await first.remove("web-app", "Demo"), 204);
+    assert.equal(await first.edit("web-app", "Again", ""), 404);
+    assert.deepEqual((await first.workspace()).exampleEdits, []);
     assert.deepEqual((await first.workspace()).removedExampleIds, ["web-app"]);
     assert.deepEqual((await second.workspace()).removedExampleIds, []);
+    assert.equal(await second.undo("web-app", first.undoUntil), 404);
+    assert.equal(await first.undo("web-app"), 204);
+    const restored = await first.workspace();
+    assert.deepEqual(restored.removedExampleIds, []);
+    assert.deepEqual(restored.exampleEdits, [{ id: "web-app", label: "Demo", description: "Local example" }]);
   });
 });

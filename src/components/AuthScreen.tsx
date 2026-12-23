@@ -2,6 +2,7 @@ import { useState, type FormEvent } from "react";
 import Link from "next/link";
 import { useRouter } from "next/router";
 import { authClient } from "@/lib/auth-client";
+import { readCookieChoice } from "@/lib/cookie-consent";
 import { useLanguage } from "@/lib/language";
 import type { SignInProps } from "@/server/pages";
 
@@ -87,9 +88,10 @@ function GitHubIcon() {
   );
 }
 
-export default function AuthScreen({ mode, providers }: SignInProps & { mode: AuthMode }) {
+export default function AuthScreen({ mode, providers, lastMethod }: SignInProps & { mode: AuthMode }) {
   const text = copy[mode];
   const { t } = useLanguage();
+  const lastUsed = mode === "sign-in" && <span className="auth-last-used">{t("auth.lastUsed")}</span>;
   const router = useRouter();
   const { query } = router;
   const [remember, setRemember] = useState(false);
@@ -104,7 +106,7 @@ export default function AuthScreen({ mode, providers }: SignInProps & { mode: Au
     try {
       const result = await authClient.signIn.social({
         provider,
-        additionalData: { remember },
+        additionalData: { remember, rememberMethod: readCookieChoice() === "accepted" },
         callbackURL: "/dashboard",
         errorCallbackURL: `/${mode}`,
       });
@@ -126,12 +128,13 @@ export default function AuthScreen({ mode, providers }: SignInProps & { mode: Au
     setPending(true);
     setError("");
     try {
+      const headers = { "x-trace-remember-method": readCookieChoice() === "accepted" ? "1" : "0" };
       const result = mode === "sign-up"
-        ? await authClient.signUp.email({ ...credentials, name: String(data.get("name")).trim() })
+        ? await authClient.signUp.email({ ...credentials, name: String(data.get("name")).trim() }, { headers })
         : await authClient.signIn.email(credentials, {
             // Both choices persist across browser restarts. Better Auth's
             // rememberMe: false would instead drop the cookie on close.
-            headers: { "x-trace-remember": remember ? "1" : "0" },
+            headers: { ...headers, "x-trace-remember": remember ? "1" : "0" },
           });
       if (!result.error) {
         await router.replace("/dashboard");
@@ -151,25 +154,16 @@ export default function AuthScreen({ mode, providers }: SignInProps & { mode: Au
         <div className="auth-form-wrap">
           <h1>{text.title}</h1>
           <p className="auth-subtitle">{text.subtitle}</p>
-          {mode === "sign-in" ? (
-            <label className="auth-remember">
-              <input
-                type="checkbox"
-                checked={remember}
-                disabled={pending}
-                onChange={(event) => setRemember(event.target.checked)}
-              />
-              {t("auth.remember")}
-            </label>
-          ) : null}
           <div className="auth-providers">
             <button type="button" disabled={pending || !providers.google} onClick={() => social("google")}>
               <GoogleIcon />
               Continue with Google
+              {providers.google && lastMethod === "google" && lastUsed}
             </button>
             <button type="button" disabled={pending || !providers.github} onClick={() => social("github")}>
               <GitHubIcon />
               Continue with GitHub
+              {providers.github && lastMethod === "github" && lastUsed}
             </button>
           </div>
           {!providers.github || !providers.google ? (
@@ -201,8 +195,20 @@ export default function AuthScreen({ mode, providers }: SignInProps & { mode: Au
               />
             </label>
             {error ? <p role="alert" className="text-sm">{t(error)}</p> : null}
+            {mode === "sign-in" && (
+              <label className="auth-remember">
+                <input
+                  type="checkbox"
+                  checked={remember}
+                  disabled={pending}
+                  onChange={(event) => setRemember(event.target.checked)}
+                />
+                {t("auth.remember")}
+              </label>
+            )}
             <button type="submit" className="auth-submit" disabled={pending}>
               {text.submit}
+              {lastMethod === "email" && lastUsed}
             </button>
           </form>
           <p className="auth-switch">

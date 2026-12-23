@@ -1,9 +1,12 @@
 import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/router";
+import { ChevronRightIcon } from "lucide-react";
+import { ResultMarkdown } from "@/components/ResultMarkdown";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { useLanguage } from "@/lib/language";
-import { maxSelectedTools, type McpSelection, type McpTool } from "@/lib/performance";
+import { maxSelectedTools, type McpSelection, type McpTool, type PerformanceReport } from "@/lib/performance";
+import type { Score } from "@/lib/scores";
 
 export function McpSetup({ projectId, value, onChange, pending, suite = false }: {
   projectId: string;
@@ -106,5 +109,73 @@ export function McpSetup({ projectId, value, onChange, pending, suite = false }:
         </>
       )}
     </fieldset>
+  );
+}
+
+export function McpRerun({ projectId, run, pending, running }: {
+  projectId: string;
+  run: (selection: McpSelection) => Promise<void>;
+  pending: boolean;
+  running: boolean;
+}) {
+  const { t } = useLanguage();
+  const [value, setValue] = useState<McpSelection | null>(null);
+  return (
+    <div className="w-full max-w-xl space-y-3">
+      <McpSetup projectId={projectId} value={value} onChange={setValue} pending={pending} />
+      {value && (
+        <Button type="button" size="sm" disabled={pending || !value.tools.length} onClick={async () => {
+          await run(value);
+          setValue(null);
+        }}>
+          {t(running ? "test.creating" : "mcp.run")}
+        </Button>
+      )}
+    </div>
+  );
+}
+
+export function usePerformanceScore(report?: PerformanceReport): Score | undefined {
+  const { t } = useLanguage();
+  if (!report?.tasks.length) return;
+  const completed = report.tasks.filter((task) => task.outcome === "completed").length;
+  return {
+    id: "completion", label: t("scores.completion"),
+    score: Math.round(100 * completed / report.tasks.length),
+    detail: `${report.host} · ${t("mcp.summary", completed, report.tasks.length)}`,
+    marks: report.tasks.map(({ task, outcome, calls, durationMs }, index) => ({
+      id: String(index), label: task,
+      detail: `${t(`mcp.${outcome}`)} · ${t("mcp.calls", calls.length)} · ${durationMs} ms`,
+      tone: outcome === "completed" ? "good" : outcome === "blocked" ? "bad" : "quiet",
+    })),
+  };
+}
+
+export function PerformanceResults({ report }: { report: PerformanceReport }) {
+  const { t } = useLanguage();
+  const score = usePerformanceScore(report);
+  return (
+    <div className="space-y-2 pb-4 text-sm wrap-anywhere">
+      <p className="font-medium">{t("summary.performance")} · {score?.detail}</p>
+      {report.tasks.map(({ task, calls }, index) => (
+        <details key={index} className="group/calls">
+          <summary className="flex cursor-pointer list-none gap-2 py-3 [&::-webkit-details-marker]:hidden">
+            <ChevronRightIcon className="mt-0.5 size-4 shrink-0 group-open/calls:rotate-90" aria-hidden="true" />
+            <span className="min-w-0 space-y-1">
+              <ResultMarkdown inline text={task} />
+              <span className="block text-xs text-muted-foreground">{score?.marks[index].detail}</span>
+            </span>
+          </summary>
+          <ol className="divide-y border-t text-xs tabular-nums">
+            {calls.map(({ tool, durationMs, ok }, step) => (
+              <li key={step} className="flex flex-wrap items-center gap-2 py-2.5">
+                <code className="mr-auto">{tool}</code>
+                <span className="text-muted-foreground">{t(ok ? "mcp.ok" : "mcp.toolError")} · {durationMs} ms</span>
+              </li>
+            ))}
+          </ol>
+        </details>
+      ))}
+    </div>
   );
 }

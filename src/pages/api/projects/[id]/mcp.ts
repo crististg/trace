@@ -11,7 +11,7 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
   const { id, userId } = context;
   const endpoint = parseEndpoint(req.body);
   if (!endpoint) return res.status(400).end();
-  const owned = await database().query("SELECT 1 FROM project WHERE id = $1 AND user_id = $2", [id, userId]);
+  const owned = await database().query("SELECT 1 FROM active_project WHERE id = $1 AND user_id = $2", [id, userId]);
   if (!owned.rowCount) return res.status(404).end();
   if (!await reserveModelRequest(userId)) return res.status(429).end();
   try {

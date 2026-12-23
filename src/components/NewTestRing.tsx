@@ -4,10 +4,13 @@ import { PlusIcon, SparklesIcon, XIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogClose, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import TestRingButton from "@/components/TestRingButton";
+import { ResultMarkdown } from "@/components/ResultMarkdown";
 import { Input } from "@/components/ui/input";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
 import { runError, runPath } from "@/components/Readiness";
+import { McpSetup } from "@/components/McpPerformance";
+import type { McpSelection } from "@/lib/performance";
 import { useLanguage } from "@/lib/language";
 import { maxTaskLength, maxTasksPerTab, testKinds, type TestKind } from "@/lib/test-tasks";
 
@@ -114,7 +117,7 @@ function TaskEditor({ kind, drafts, update, pending, proposals }: {
             onClick={() => add(task)}
           >
             <PlusIcon className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
-            <span className="wrap-anywhere">{task}</span>
+            <ResultMarkdown inline text={task} />
           </button>
         ))}
       </div>
@@ -182,10 +185,12 @@ export default function NewTestRing({ project, score, large }: {
   const [pending, setPending] = useState(false);
   const [failure, setFailure] = useState("");
   const [useAI, setUseAI] = useState(false);
+  const [mcp, setMcp] = useState<McpSelection | null>(null);
   const tasks = testKinds.flatMap((kind) => drafts[kind].filter((item) => item.task.trim())
     .map((item) => ({ kind, task: item.task.trim() })));
   const hasCodebase = tasks.some(({ kind }) => kind === "codebase");
   const analyzeActions = hasCodebase && useAI;
+  const ready = tasks.length > 0 && (!mcp || (mcp.tools.length > 0 && tasks.some(({ kind }) => kind === "performance")));
 
   function openDraft() {
     if (open) return;
@@ -203,7 +208,7 @@ export default function NewTestRing({ project, score, large }: {
   }
 
   async function createTest() {
-    if (pending || !tasks.length) return;
+    if (pending || !ready) return;
     setPending(true);
     setFailure("");
     const id = encodeURIComponent(project.id);
@@ -211,7 +216,7 @@ export default function NewTestRing({ project, score, large }: {
       const response = await fetch(`/api/projects/${id}/tests`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ name, tasks, analyzeActions, language }),
+        body: JSON.stringify({ name, tasks, analyzeActions, language, mcp: mcp ?? undefined }),
       });
       if (response.status === 401) {
         void router.replace("/sign-in");
@@ -222,6 +227,7 @@ export default function NewTestRing({ project, score, large }: {
         return;
       }
       const { readiness } = await response.json();
+      setMcp(null);
       setOpen(false);
       void router.push(runPath(project.id, readiness.id));
     } catch {
@@ -237,6 +243,7 @@ export default function NewTestRing({ project, score, large }: {
       if (!next) {
         codebase.reset();
         performance.reset();
+        setMcp(null);
         setOpen(false);
       }
     }}>
@@ -280,6 +287,11 @@ export default function NewTestRing({ project, score, large }: {
                   <p className="mb-3 text-xs leading-relaxed text-muted-foreground">
                     {t(kind === "codebase" ? "test.staticOnly" : "test.performanceOnly")}
                   </p>
+                  {kind === "performance" && (
+                    <div className="mb-4 border-b pb-3">
+                      <McpSetup projectId={project.id} value={mcp} onChange={setMcp} pending={pending} />
+                    </div>
+                  )}
                   {kind === "codebase" && codebase.loading && !hasCodebase ? (
                     <div className="space-y-3">
                       <p role="status" className="font-medium">{t("test.suggesting")}</p>
@@ -313,6 +325,9 @@ export default function NewTestRing({ project, score, large }: {
               </label>
             )}
           </div>
+          {mcp && <p className="px-5 pb-3 text-xs text-muted-foreground" role="status">
+            {t(ready ? "mcp.selected" : "mcp.required", mcp.tools.length)}
+          </p>}
           {failure && <p role="alert" className="px-5 pb-3 text-sm">{t(failure)}</p>}
           <div className="flex flex-wrap items-center justify-end gap-2 border-t px-5 py-4">
             {tasks.length > 1 && (
@@ -321,7 +336,7 @@ export default function NewTestRing({ project, score, large }: {
             <DialogClose render={<Button type="button" variant="outline" disabled={pending} />}>
               {t("project.cancel")}
             </DialogClose>
-            <Button type="submit" disabled={!tasks.length || pending}>
+            <Button type="submit" disabled={!ready || pending}>
               {t(pending ? "test.creating" : "test.create")}
             </Button>
           </div>

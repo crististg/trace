@@ -56,8 +56,9 @@ export default function RemoveProject({ id, label, repo, open, onClose, trigger 
         return;
       }
       if (response.status === 204) {
-        queueProjectDeletedToast();
-        await router.replace("/dashboard/projects");
+        queueProjectDeletedToast(id, response.headers.get("X-Undo-Until"));
+        const fromCard = router.pathname === "/dashboard" || router.pathname === "/dashboard/projects";
+        await router.replace(fromCard ? router.asPath : "/dashboard/projects", undefined, { scroll: !fromCard });
         return;
       }
     } catch {
